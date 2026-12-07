@@ -74,6 +74,9 @@ _scripts/sites/cache-x.json
 _scripts/sites/cache-x-pages.json
 _scripts/sites/cache-douyin.json
 
+# 布局审计工具产物（ui_contract 写入，本地自用）
+.dsh-ui-layout/
+
 # 演示模式（本地自用，不进仓库）
 演示模式.cmd
 _scripts/jm/probe/make-demo.mjs

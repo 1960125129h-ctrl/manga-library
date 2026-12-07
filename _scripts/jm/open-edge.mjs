@@ -5,6 +5,7 @@
 // 复制需要 Edge 没在运行(否则 Cookies 被独占锁)。
 import fs from 'node:fs';
 import path from 'node:path';
+import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { requireBrowser } from '../lib/browser.mjs';
@@ -17,6 +18,25 @@ const START = argOf('url') || 'https://18comic.vip/';
 const isJM = /18comic|jmcomic/i.test(START);
 // 不再写死安装位置(Edge 现在也会装到 Program Files / %LOCALAPPDATA%); 找不到就明确报错退出
 const EDGE = requireBrowser('edge', 'Edge 调试会话(禁漫登录态)');
+// 代理: 与 open-chrome.mjs 一致，用主进程传下来的 MANGA_PROXY(设置里可改)。
+// 以前这里写死 http://127.0.0.1:7890，用户在设置里换了端口或关掉代理，这个 Edge 实例仍然被强塞 7890，
+// 结果窗口里连百度都打不开，而手动打开的 Edge 走系统代理一切正常(用户反馈 2026-12-07)。
+const rawPx = Object.prototype.hasOwnProperty.call(process.env, 'MANGA_PROXY') ? String(process.env.MANGA_PROXY || '') : 'http://127.0.0.1:7890';
+const PX_URL = (!rawPx || rawPx === 'off' || rawPx === 'none' || rawPx === 'direct') ? '' : (/^https?:\/\//i.test(rawPx) ? rawPx : 'http://' + rawPx);
+
+async function proxyAlive(pxUrl) {
+  let u = null;
+  try { u = new URL(pxUrl); } catch (e) { return false; }
+  const host = u.hostname || '127.0.0.1';
+  const port = Number(u.port) || (u.protocol === 'https:' ? 443 : 80);
+  return await new Promise((resolve) => {
+    const s = net.connect({ host: host, port: port });
+    const done = (v) => { try { s.destroy(); } catch (e) {} resolve(v); };
+    s.setTimeout(900, () => done(false));
+    s.once('connect', () => done(true));
+    s.once('error', () => done(false));
+  });
+}
 const SRC = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'Edge', 'User Data');
 const DST = path.join(HERE, '..', '..', '_cache', 'edge-profile');   // 与 chrome-profile 一起放项目根的 _cache/
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -58,8 +78,16 @@ if (locked) {
 }
 console.log('[edge] 已从 Edge 的 ' + prof + ' 复制登录态(' + copied + ' 个文件)');
 
+// 先定代理(探活不通过就退回系统代理)，再写启动日志 —— 日志里要记的是最终用了哪条
+let PX = PX_URL;
+if (PX && !(await proxyAlive(PX))) {
+  console.log('[edge] 代理 ' + PX + ' 连不上(端口没监听/代理软件没开)，改用系统代理启动');
+  PX = '';
+} else {
+  console.log('[edge] 代理 ' + (PX || '直连(未配置)'));
+}
 const LOGF = path.join(HERE, '..', '..', '_logs', 'edge-launch.log');
-try { fs.mkdirSync(path.dirname(LOGF), { recursive: true }); fs.appendFileSync(LOGF, '[' + new Date().toISOString() + '] ' + JSON.stringify({ port: PORT, prof, copied, locked: !!locked, notes: log }) + '\n'); } catch (e) {}
+try { fs.mkdirSync(path.dirname(LOGF), { recursive: true }); fs.appendFileSync(LOGF, '[' + new Date().toISOString() + '] ' + JSON.stringify({ port: PORT, prof, copied, locked: !!locked, proxy: PX || 'system', notes: log }) + '\n'); } catch (e) {}
 const { cleanProfileCache } = await import('./profile-cache.mjs');
 cleanProfileCache(DST, { limitMB: 400 });   // 超过 400MB 先清一次缓存(只删缓存, 不动登录态)
 spawn(EDGE, [
@@ -67,7 +95,7 @@ spawn(EDGE, [
   '--user-data-dir=' + DST,
   '--disk-cache-size=209715200',
   '--profile-directory=' + prof,
-  '--proxy-server=http://127.0.0.1:7890',
+  ...(PX ? ['--proxy-server=' + PX, '--proxy-bypass-list=127.0.0.1;localhost'] : []),
   '--no-first-run', '--no-default-browser-check',
   '--window-size=1300,950', '--lang=zh-CN',
   START

@@ -105,10 +105,60 @@ export function renderShelf() {
   });
 }
 
+/* ---------- 合集主页 ----------
+   点开一本「… 作品集」且卡片开关拨到「集」时进这里:
+   内容严格限定在这本书的 chapters, 一个作品一张卡片, 不掺别站同名作者的东西。 */
+function renderCollection() {
+  var book = manifestOf(S.collection);
+  elGrid.classList.remove("grouped");
+  elGrid.innerHTML = "";
+  if (!book) { S.collection = ""; renderShelfNow(); return; }
+  var bar = document.createElement("div");
+  bar.className = "colbar";
+  var back = document.createElement("button");
+  back.className = "btn ghost";
+  back.textContent = "← 返回书架";
+  back.onclick = function () {
+    if (typeof window.__exitCollection === "function") { window.__exitCollection(); return; }
+    S.collection = ""; renderShelf();
+  };
+  bar.appendChild(back);
+  var nm = document.createElement("span");
+  nm.className = "colname";
+  nm.textContent = book.name || book.dir;
+  bar.appendChild(nm);
+  var sb = document.createElement("span");
+  sb.className = "colsub";
+  sb.textContent = (book.chapters || []).length + " 个作品 · 01 为最新";
+  bar.appendChild(sb);
+  elGrid.appendChild(bar);
+
+  var m = meta();
+  var frag = document.createDocumentFragment();
+  var list = book.chapters || [];
+  for (var i = 0; i < list.length; i++) {
+    var ch = list[i];
+    // 伪书: 指向真书的前缀/格式, 但 chapters 只留这一话 -> 封面自然取这一话的第一张图
+    var fake = Object.assign({}, book, {
+      dir: book.dir + "#" + i,
+      name: chLabel(ch),
+      chapters: [ch],
+      cover: ch.thumb || "",   // 构建时生成的章节缩略图(不存在才回落到该作品第一张原图)
+      pages: nOf(ch),
+      __book: book,
+      __ci: i,
+      __url: ch.url || "",
+    });
+    frag.appendChild(card(fake, m));
+  }
+  elGrid.appendChild(frag);
+}
+
 export function renderShelfNow() {
   setCardSeq(0);
   try { document.body.classList.remove("shelf-autohide"); } catch (e) {}
   renderAuthorSel();
+  if (S.collection) { renderCollection(); return; }
   if (S.filter === "bookmark") { renderBookmarks(); return; }
   var q = S.q.trim().toLowerCase();
   var m = meta();
@@ -349,6 +399,7 @@ export function card(c, m) {
     var nn = document.createElement("div"); nn.className = "none"; nn.textContent = "无封面"; tp.appendChild(nn);
   }
   var ent = entryOf(c.dir);
+  var isCollection = /作品集$/.test(String(c.dir || ''));
   if (LIBRARY) {
     var st = document.createElement("button");
     st.className = "star" + (ent && ent.favorite ? " on" : "");
@@ -356,6 +407,25 @@ export function card(c, m) {
     st.title = "收藏 / 取消收藏";
     st.onclick = function (ev) { ev.stopPropagation(); toggleFav(c.dir); };
     tp.appendChild(st);
+  }
+  /* 作品集：点卡片是「直接读」还是「进这个作者的合集」由这个按钮决定。
+     状态存在 library.json 的 entry.viewMode 里(reader | shelf)，每本集各自记住。 */
+  if (LIBRARY && isCollection) {
+    var vm = (ent && ent.viewMode) || 'reader';
+    var vb = document.createElement("button");
+    vb.className = "viewmode" + (vm === 'shelf' ? " on" : "");
+    vb.textContent = vm === 'shelf' ? '集' : '读';
+    vb.title = vm === 'shelf' ? '点卡片进合集主页（点这里切回直接阅读）' : '点卡片直接阅读（点这里切到合集主页）';
+    vb.onclick = function (ev) {
+      ev.stopPropagation();
+      var e2 = libEntry(c.dir) || {};
+      e2.viewMode = (e2.viewMode === 'shelf') ? 'reader' : 'shelf';
+      libSave();
+      invalidateCard(c.dir);
+      renderShelf();
+      hint(e2.viewMode === 'shelf' ? '点卡片将进入合集主页' : '点卡片直接阅读');
+    };
+    tp.appendChild(vb);
   }
   // 手机端删除按钮(桌面端通过 CSS 隐藏)
   var delb = document.createElement("button");
@@ -492,9 +562,35 @@ export function card(c, m) {
     if (ev && ev.shiftKey) { ev.preventDefault(); selRange(c.dir); return; }                        // Shift 点: 范围选
     if (SEL.length) { setSel([]); renderShelf(); hint("已取消选择"); return; }   // 先清选择, 再点才进书
     if (ev && ev.target && ev.target.closest && !ev.target.closest('.thumb')) return;   // 只有点封面才开书
+    if (LIBRARY && isCollection) {
+      var vm2 = (libEntry(c.dir) || {}).viewMode || 'reader';
+      if (vm2 === 'shelf') {
+        if (typeof window.__enterCollection === 'function') window.__enterCollection(c.dir);
+        else { S.collection = c.dir; renderShelf(); }
+        hint('已进入合集：' + (c.name || c.dir));
+        return;
+      }
+    }
+    if (c.__book) {   // 合集里的作品卡片: 打开真书并从这一话开始
+      if (typeof window.__openCollectionChapter === "function") {
+        window.__openCollectionChapter(c.__book.dir, c.__ci);
+        return;
+      }
+    }
     flyOpenComic(c, el.querySelector(".thumb img"));   // 封面飞进阅读器
   };
-  el.oncontextmenu = function (ev) { ev.preventDefault(); showCtx(ev.clientX, ev.clientY, c.dir); };
+  el.oncontextmenu = function (ev) {
+    ev.preventDefault();
+    if (c.__book && c.__url) {   // 合集里的作品: 右键只给"它自己的原页"(作品集的来源在书那层)
+      fillCtx([
+        { t: "打开作品原页（pixiv）", f: function () { if (window.__openArtwork) window.__openArtwork(c.__url); } },
+        { t: "复制作品链接", f: function () { if (window.__copyText) window.__copyText(c.__url); } },
+        { t: "打开所属作品集", f: function () { if (window.__enterCollection) window.__enterCollection(c.__book.dir); } },
+      ], ev.clientX, ev.clientY);
+      return;
+    }
+    showCtx(ev.clientX, ev.clientY, c.dir);
+  };
   CARD_CACHE[c.dir] = el;
   return el;
 }

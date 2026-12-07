@@ -16,8 +16,8 @@ export function match(url) { return /pixiv\.net/i.test(String(url || '')); }
 export const jobs = 2;
 let LAST_CALL = 0;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function throttle() {   // pixiv 对接口调用有频率限制, 每次调用之间留 400ms(作者页批量补封面时用稳定性换速度)
-  const wait = LAST_CALL + 400 - Date.now();
+async function throttle() {   // pixiv 对接口调用有频率限制, 每次调用之间留 700ms(作者页批量补封面时用稳定性换速度)
+  const wait = LAST_CALL + 700 - Date.now();
   if (wait > 0) await sleep(wait);
   LAST_CALL = Date.now();
 }
@@ -98,6 +98,7 @@ export async function chapters(url) {
   for (const c of list) { const cc = cachedWork(c.id); if (cc && cc.title) c.title = cc.title; }
   const todo = list.filter((c) => { const cc = cachedWork(c.id); return !(cc && cc.title && cc.thumb); });   // 标题+封面都完整才跳过, 避免预览页再为封面重复请求
   let next = 0;
+  let rateHits = 0;   // 连续限流次数: 到 6 次就放弃补标题, 用占位标题把整本跑完
   const worker = async () => {   // 只取没缓存完整的; 接口限流靠 ajax() 里的节流+退避
     while (next < todo.length) {
       const c = todo[next++];
@@ -107,7 +108,17 @@ export async function chapters(url) {
         const thumb = (b.urls && (b.urls.small || b.urls.thumb)) || '';
         if (title) c.title = title;
         rememberWork(c.id, title, thumb);
-      } catch (e) { if (e && e.fatal) throw e; }
+        rateHits = 0;
+      } catch (e) {
+        // 单个作品取不到标题不该让整本作者页报废: 以前这里 throw 出去, 500 个作品里
+        // 只要有一个 429 打穿就把整个下载任务打死(退出码 1, 一张都下不到)。
+        // 现在按 retry-after 歇一下继续, 标题退化成 'pixiv <id>', 页数和下载不受影响。
+        if (e && e.fatal) {
+          rateHits++;
+          if (rateHits >= 6) { next = todo.length; break; }
+          await sleep(e.retryAfter || 15000);
+        }
+      }
     }
   };
   try { await Promise.all([worker(), worker()]); } finally { }

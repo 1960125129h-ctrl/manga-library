@@ -22,6 +22,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+// 空图列表标记：jm-fast 与 jm-auto 隔着一次 spawnSync(stdio:inherit)，
+// 只能靠文件把「0 张」和「被拦」区分开，供 jm-auto 说对回退原因。
+const EMPTY_FLAG = path.join(os.tmpdir(), 'jm-empty-images.flag');
 // 默认书库 = 本脚本所在的 _scripts\jm 往上两级（哪个书库就用哪个，不再写死路径）
 const DEFAULT_LIB = path.resolve(HERE, '..', '..');
 const IMG_RE = /\.(webp|jpg|jpeg|png|gif)$/i;
@@ -36,7 +39,7 @@ const opts = {
   photoWorkers: 8,   // 4 -> 8：解析阶段要逐页拉图址，实测单请求 1.2~1.5 秒，并发 4 时一本要 80 秒
   imageWorkers: 16,
   proxy: '',
-  impl: 'api',
+  impl: 'api',         // 2026-12-03 起网页端 403 + 域名 SSL 被掐；api 通道配可用域名轮换才稳
   dry: false,
   stitch: true,
   build: true,
@@ -83,6 +86,7 @@ if (!PY) {
 }
 
 const T0 = Date.now();
+try { fs.unlinkSync(EMPTY_FLAG); } catch (e) {}
 console.log('=== 禁漫快线 ===');
 console.log('[库]   ' + opts.lib);
 console.log('[目标] ' + ids.join(', '));
@@ -229,4 +233,14 @@ console.log('  代理: ' + (result.proxy || '直连'));
 // 成功判定：至少有一话真的落了图，且没有失败的专辑 —— 失败要交给上层回退到浏览器
 const anyOk = (result.albums || []).some(a => (a.chapters || []).some(c => c.images > 0));
 const failedCount = Object.keys(result.failed || {}).length;
+// 一本没失败、却一张图都没有 = 接口给了空图列表，不是网络/Cloudflare。
+// 打固定标记 + 落一个 flag 文件，jm-auto 靠它把回退文案说对。
+if (!failedCount && !anyOk) {
+  const impls = Array.from(new Set((result.albums || []).map(a => a.impl || '?'))).join(',');
+  console.log('');
+  console.log('  [0张] 元数据全对、一张图都没有 -> 接口返回了空图列表（通道: ' + impls + '）');
+  console.log('  [0张] 这不是 Cloudflare 拦截，也不是网络失败，是 /chapter 给了空 images');
+  console.log('[EMPTY_IMAGE_LIST]');
+  try { fs.writeFileSync(EMPTY_FLAG, JSON.stringify({ at: new Date().toISOString(), impls: impls }), 'utf8'); } catch (e) {}
+} 
 process.exitCode = (failedCount || !anyOk) ? 1 : 0;

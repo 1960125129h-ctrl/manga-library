@@ -992,6 +992,26 @@ ipcMain.handle('lib:rescan', async (e, opts) => {
 let dlAbort = null;
 const safeName = (s) => String(s || '').replace(/[\\/:*?"<>|]/g, '_').replace(/[\s.]+$/, '').slice(0, 120);   // 与渲染层同名规则一致
 
+// ── pixiv 作者作品集: 下载前把该作者的书归拢 ──
+// 规则(用户定的): 同一作者的作品统一收进「<作者> 作品集」, 一个作品一话, 序号按发布时间倒序。
+// 只有一本书、且还没建集的作者先保持独立; 等他下第二本时脚本会自动建集并把旧的收编。
+function collectAuthor(author) {
+  return new Promise((resolve) => {
+    const script = path.join(LIB, '_scripts', 'collect-author.mjs');
+    if (!fs.existsSync(script)) return resolve(null);
+    let buf = '';
+    let p;
+    try { p = require('node:child_process').spawn(NODE_BIN, [script, '--author', String(author)], { cwd: LIB, env: { ...process.env, ...proxyEnv(), JM_PROXY_READY: '1' } }); }
+    catch (e) { return resolve(null); }
+    p.stdout.on('data', (d) => { buf += d; });
+    p.on('error', () => resolve(null));
+    p.on('close', () => {
+      const line = String(buf).trim().split('\n').pop() || '';
+      try { resolve(JSON.parse(line)); } catch (e) { resolve(null); }
+    });
+  });
+}
+
 async function dlmod() {
   const p = path.join(LIB, '_scripts', 'lib', 'downloader.mjs');
   if (!fs.existsSync(p)) throw new Error('找不到下载模块: ' + p);
@@ -1198,7 +1218,17 @@ ipcMain.handle('dl:start', async (e, opts) => {
   const script = path.join(LIB, '_scripts', 'sites', 'fetch-book.mjs');
   if (!fs.existsSync(script)) return { ok: false, msg: '找不到 _scripts\\sites\\fetch-book.mjs' };
   const safe = (s) => String(s || '').replace(/[\\/:*?"<>|]/g, '_').replace(/[\s.]+$/, '').slice(0, 120);
-  const out = path.join(LIB, '漫画', safe(name));
+  // pixiv 单本下载: 作者已有(或即将有)作品集时, 这本书直接进集, 不再单独占一本书
+  let dirName = name;
+  const author = String((opts && opts.author) || '').trim();
+  if (author && /pixiv\.net/i.test(url)) {
+    const c = await collectAuthor(author);
+    if (c && c.ok && !c.skipped && c.collection) {
+      dirName = c.collection;
+      logLine('下载', '[作品集] 归入 ' + dirName + '（该作者已有 ' + c.total + ' 话）');
+    }
+  }
+  const out = path.join(LIB, '漫画', safe(dirName));
   if (fs.existsSync(out)) {   // 已下过且有图 -> 直接说已下载过
     let hasImg = false;
     try {
@@ -1213,10 +1243,10 @@ ipcMain.handle('dl:start', async (e, opts) => {
       walk(out);
     } catch (e2) {}
     // 目录里已经有图也不再拦着: fetch-book 会跳过已存在的话、只补齐缺的
-    if (hasImg) logLine('下载', '[续下] ' + safe(name) + ' 目录已有图片，继续补齐缺的章节');
+    if (hasImg) logLine('下载', '[续下] ' + safe(dirName) + ' 目录已有图片，继续补齐缺的章节');
   }
   const { spawn } = require('node:child_process');
-  const args = [script, '--url', url, '--dir', safe(name)];
+  const args = [script, '--url', url, '--dir', safe(dirName)];
   if (opts.from) args.push('--from', String(opts.from));
   if (opts.to) args.push('--to', String(opts.to));
   if (opts.merge) args.push('--merge');   // 所有图片合并到一个文件夹
@@ -1224,7 +1254,7 @@ ipcMain.handle('dl:start', async (e, opts) => {
   if (opts.chapters) args.push('--chapters', String(opts.chapters));   // 前端勾选的话序号 "1,3,5-8"
   if (opts.pages) args.push('--pages', String(opts.pages));   // 前端勾选的页号 "1,3,5-8"(下载前预览用)
   dlActive = true; pendingReload = false;   // jmRunning 归源站更新/jm 任务独立使用, 双路并行各自管自己的静默标记
-  logLine('下载', '[开始] ' + url + ' -> ' + safe(name) + (args.indexOf('--from') >= 0 ? ' [' + args.slice(args.indexOf('--from')).join(' ') + ']' : ''));
+  logLine('下载', '[开始] ' + url + ' -> ' + safe(dirName) + (args.indexOf('--from') >= 0 ? ' [' + args.slice(args.indexOf('--from')).join(' ') + ']' : ''));
   dlProc = spawn(NODE_BIN, args, { cwd: LIB, env: { ...process.env } });
   let buf = '', doneInfo = null, lastProgSent = 0, childRebuilt = false;
   const SD = (ev) => sendDl(Object.assign({ src: 'dl' }, ev));   // 通用下载链路事件统一打 src:'dl'
@@ -1279,12 +1309,20 @@ ipcMain.handle('dl:start', async (e, opts) => {
   dlProc.on('exit', async (code) => {
     if (buf.trim()) handleLine(buf);
     buf = '';
-    logLine('下载', '[结束] ' + safe(name) + ' 退出码 ' + code);
+    logLine('下载', '[结束] ' + safe(dirName) + ' 退出码 ' + code);
     dlProc = null; dlActive = false;   // 不动 jmRunning: 源站更新可能还在并行跑
     // 任务结束后不自动 reload: 是否刷新由前端在收到 done/rebuilt 事件后自行决定
     if (code === 0) {
       // 子进程已自己重建过(tag 批量/单本都会发 @@REBUILT@@), 不再重复重建
       let incOk = false;
+      // 一张图都没下到就不重建: 否则会在书库里留一个 0 张的空目录, 界面还显示"已增量重建",
+      // 看起来像下载成功(典型场景: 把「浏览器标签」这类待挑列表当一本书下)。
+      if (!childRebuilt && ((doneInfo && doneInfo.images) || 0) <= 0) {
+        logLine('下载', '[跳过] 本次 0 张图片，不做增量重建');
+        SD({ type: 'error', message: '没有下载到任何图片（0 张）：容器列表请用「下载选中」逐本下' });
+        watchMuteUntil = Date.now() + 3000;
+        return;
+      }
       if (childRebuilt) {
         logLine('下载', '[增量] 子进程已重建完毕');
         incOk = true;
@@ -1314,6 +1352,11 @@ ipcMain.handle('dl:startBatch', async (e, req) => {
   if (!fs.existsSync(script)) return { ok: false, msg: '找不到 _scripts\\sites\\fetch-book.mjs' };
   dlActive = true;
   dlBatchAbort = false;
+  // pixiv 作者主页批量: 整批共用一个「<作者名> 作品集」当父目录, 每个作品落成一话。
+  // 以前每本各用自己书名当 --dir, 书名一旦拿不到就全变「未命名」, 整批塞进同一本里。
+  const fromUrl = String((req && req.from) || '');
+  const sharedBook = /pixiv\.net\/users\//i.test(fromUrl) ? safeName((req && req.book) || '') : '';
+  if (sharedBook) logLine('下载', '[批量] 统一归入 ' + sharedBook + '（每个作品一话）');
   const SD = (ev) => sendDl(Object.assign({ src: 'dl' }, ev));
   logLine('下载', '[批量开始] ' + jobs.length + ' 本 <- ' + String((req && req.from) || '').slice(0, 120));
   SD({ type: 'batch-start', total: jobs.length, titles: jobs.map((j) => safeName(j.name || '')) });
@@ -1322,7 +1365,7 @@ ipcMain.handle('dl:startBatch', async (e, req) => {
     for (let i = 0; i < jobs.length; i++) {
       if (dlBatchAbort) { stopped = true; break; }
       const j = jobs[i];
-      const name = safeName(j.name || '未命名');
+      const name = sharedBook || safeName(j.name || '未命名');
       SD({ type: 'work-start', index: i, total: jobs.length, title: name });
       logLine('下载', '[' + (i + 1) + '/' + jobs.length + '] 开始 ' + name + (j.pages ? '（只下勾选的页）' : ''));
       const args = [script, '--url', String(j.url), '--dir', name];
@@ -1376,6 +1419,11 @@ ipcMain.handle('dl:startBatch', async (e, req) => {
       logLine('下载', '[' + (i + 1) + '/' + jobs.length + '] ' + (res.code === 0 ? '完成' : '失败(退出码 ' + res.code + ')') + ' ' + name);
       SD({ type: 'work-done', index: i, total: jobs.length, title: name, ok: res.code === 0, images: info.images || 0, bytes: info.bytes || 0, rebuilt: !!res.rebuilt });
       anyRebuilt = anyRebuilt || !!res.rebuilt;
+    }
+    if (sharedBook) {
+      const a = sharedBook.replace(/\s*作品集$/, '');
+      const c = await collectAuthor(a);
+      if (c && c.ok && !c.skipped) logLine('下载', '[作品集] ' + c.collection + ' 已按最新排序（' + c.total + ' 话）');
     }
     dlActive = false;
     dlBatchProc = null;
@@ -1754,7 +1802,7 @@ ipcMain.handle('tools:importZips', async () => {
   const up = async () => { try { const r = await fetch('http://127.0.0.1:' + PORT + '/json/version', { signal: AbortSignal.timeout(1200) }); return r.ok; } catch (x) { return false; } };
   if (!(await up())) {
     const { spawn } = require('node:child_process');
-    try { spawn(NODE_BIN, [path.join(LIB, '_scripts', 'jm', 'open-chrome.mjs')], { detached: true, stdio: 'ignore', env: { ...process.env, JM_PORT: String(PORT) } }).unref(); } catch (x) {}
+    try { spawn(NODE_BIN, [path.join(LIB, '_scripts', 'jm', 'open-chrome.mjs')], { detached: true, stdio: 'ignore', env: { ...process.env, ...proxyEnv(), JM_PORT: String(PORT) } }).unref(); } catch (x) {}
     for (let i = 0; i < 60; i++) { await new Promise((r) => setTimeout(r, 500)); if (await up()) break; }
   }
   const r = await runNodeAsync(path.join(LIB, '_scripts', 'jm', 'import-zips.mjs'), ['--dir', dl], 900000);
@@ -1930,7 +1978,7 @@ async function openInDebug(rawUrl, browser) {
   try {
     const p2 = spawn(process.execPath, [script, '--url', target], {
       cwd: LIB, detached: true, stdio: 'ignore',
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', JM_PORT: String(port) }
+      env: { ...process.env, ...proxyEnv(), ELECTRON_RUN_AS_NODE: '1', JM_PORT: String(port) }
     });
     p2.on('error', () => {});
     p2.unref();
@@ -2734,7 +2782,8 @@ async function openInDebugBrowser(u) {
     const script = path.join(LIB, '_scripts', 'jm', 'open-chrome.mjs');
     if (!fs.existsSync(script)) return { ok: false, msg: '找不到 _scripts\\jm\\open-chrome.mjs' };
     const { spawn } = require('node:child_process');
-    spawn(NODE_BIN, [script, '--url', u], { cwd: LIB, detached: true, stdio: 'ignore' }).unref();
+    // 显式把代理环境带过去: 启动脚本靠 MANGA_PROXY 决定给浏览器加不加 --proxy-server
+    spawn(NODE_BIN, [script, '--url', u], { cwd: LIB, detached: true, stdio: 'ignore', env: { ...process.env, ...proxyEnv() } }).unref();
     return { ok: true, debug: true, reused: false };
   } catch (e3) {
     return { ok: false, msg: String(e3 && e3.message || e3) };

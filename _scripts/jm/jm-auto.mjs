@@ -4,6 +4,7 @@
 //   --img : 图片直取（跳过验证码 / zip / 解压）。先走 jmcomic 接口（不开浏览器），
 //           接口被 Cloudflare 拦住时才回退到「浏览器取章节表 + 图床直取」。
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +17,8 @@ const NODE = process.execPath;
 const RAW_ARGS = process.argv.slice(2);
 const IMG_MODE = RAW_ARGS.includes('--img');
 const IMG_WORKERS = (RAW_ARGS.find(a => a.startsWith('--img-workers=')) || '').split('=')[1] || '';
+// 想强制走 APP 接口就设 JM_FAST_IMPL=api；默认由 jm-fast 自己决定（现在是 html）
+const FAST_IMPL = (process.env.JM_FAST_IMPL || '').trim();
 const useEdge = RAW_ARGS.includes('--edge');
 const useChrome = !useEdge;
 const PORT = useEdge ? 9334 : 9333;
@@ -51,12 +54,22 @@ if (IMG_MODE) {
   // 不传 --no-build：让 jm-fast 自己按本次动过的书做增量重建
   const fastArgs = [path.join(HERE, 'jm-fast.mjs'), ...urls];
   if (IMG_WORKERS) fastArgs.push('--image-workers=' + IMG_WORKERS);
+  if (FAST_IMPL) fastArgs.push('--impl', FAST_IMPL);
   const fast = spawnSync(NODE, fastArgs, { stdio: 'inherit', cwd: LIB });
   if (fast.status === 0) {
     console.log('[1] 接口直取完成');
   } else {
-    // 2) 接口不通（多是 Cloudflare 挑战 / 域名被限），回退到浏览器取章节表 + 图床直取
-    console.log('[2] 接口直取失败(退出码 ' + fast.status + ')，回退：浏览器取章节表 + 图床直取');
+    // 退出码 1 有两种完全不同的原因，原来一律说成「被 Cloudflare 拦」，
+    // 结果每轮都白跑一遍浏览器。jm-fast 在「元数据全对但一张图都没有」时会落标记文件。
+    const emptyFlag = path.join(os.tmpdir(), 'jm-empty-images.flag');
+    let isEmptyList = false;
+    try { isEmptyList = fs.existsSync(emptyFlag); } catch (e) {}
+    if (isEmptyList) {
+      console.log('[2] 接口返回空图列表(退出码 ' + fast.status + ')：/chapter 回了空 images，不是 Cloudflare，也不是网络失败');
+      console.log('[2] 回退：浏览器取章节表 + 图床直取');
+    } else {
+      console.log('[2] 接口直取失败(退出码 ' + fast.status + ')，回退：浏览器取章节表 + 图床直取');
+    }
     if (!(await ensureBrowser())) {
       console.log('[2] 浏览器起不来，放弃');
       downloadOk = false;

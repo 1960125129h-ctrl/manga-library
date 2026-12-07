@@ -157,7 +157,9 @@ function scanComic(cdir, relDir) {
     }
     for (const e of entries) {
       if (!e.isDirectory()) continue;
-      if (e.name.charAt(0) === '.') continue;
+      // 以前这里跳过所有 '.' 开头的目录(当隐藏目录), 结果 pixiv 上标题就叫 ".4 / .6 / .11" 的作品
+      // 整本被漏掉 —— 用户库里「增殖的w 作品集」就中了 4 个。只有真正的基础设施目录才该跳。
+      if (e.name === '.git' || e.name === '.thumbnails' || e.name === '__pycache__') continue;
       walk(path.join(dir, e.name), rel ? rel + '/' + e.name : e.name, depth + 1);
     }
   })(cdir, '', 0);
@@ -173,7 +175,21 @@ function scanComic(cdir, relDir) {
   // 走过的弯路：①纯按目录名排 → `15 第14.5话` 数字开头插到 `第01話` 前面；
   //          ②按目录创建时间（下载顺序）→ 用户倒着下载时（先 03→02→01 再 44→43）整本会反转。
   // 现在从名字里抠话号按数字排；抠不到的用开头序号，再不行排最后。
+  // 作品集: 排序靠 .fetch-meta.json 里的 pixiv 作品 id（id 越大越新），不靠目录名。
+  // 这样新作品下载后自动排最前，一个已有目录都不用改名。
+  let idOfChapter = {};
+  try {
+    const meta = JSON.parse(fs.readFileSync(path.join(cdir, '.fetch-meta.json'), 'utf8'));
+    for (const [id, dirName] of Object.entries(meta.ids || {})) {
+      const n = Number(id) || 0;
+      const key = String(dirName).split('/')[0];
+      if (n && (!idOfChapter[key] || idOfChapter[key] < n)) idOfChapter[key] = n;
+    }
+  } catch (e) {}
   chapters.sort((a, b) => {
+    const ia = idOfChapter[String(a.rel).split('/')[0]] || 0;
+    const ib = idOfChapter[String(b.rel).split('/')[0]] || 0;
+    if (ia || ib) return (ib - ia) || natCmp(a.rel, b.rel);   // 有 id: 新的在前
     const na = chapterNo(a.rel), nb = chapterNo(b.rel);
     if (na !== nb) return na - nb;
     return natCmp(a.rel, b.rel);
@@ -182,7 +198,14 @@ function scanComic(cdir, relDir) {
   const dup = labels.some((l, i) => labels.indexOf(l) !== i);
   const out = chapters.map(function (f, i) {
     const lab = dup ? (f.rel ? f.rel.split('/').join(' · ') : name) : labels[i];
-    return compact(lab, f.rel, f.files);
+    const one = compact(lab, f.rel, f.files);
+    // 合集主页一个作品一张卡片: 有章节级缩略图就用它(作品集才有, 见 make-thumbs.py)
+    const th = coverOf(f.rel ? joinRel(relDir, f.rel) : relDir);
+    if (th) one.thumb = th;
+    // 作品自己的原页(小包), 跟作品集的作者页(大包)并存, 不要互相覆盖
+    const cid = idOfChapter[String(f.rel).split('/')[0]] || 0;
+    if (cid) one.url = 'https://www.pixiv.net/artworks/' + cid;
+    return one;
   });
   return { dir: relDir, chapters: out, size: bytes };
 }

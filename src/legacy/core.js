@@ -394,6 +394,20 @@ loadPrefs().then(function () {
     initWorkbench({ DISK: DISK, COMICS: COMICS, hint: hint });
 initShelfSelect({ DISK: DISK, COMICS: COMICS });
     initLibraryStore({ COMICS: COMICS, DISK: DISK, autoAuthor: autoAuthor, pages: pages, AUTHOR_ALIAS: AUTHOR_ALIAS, BIG_PLATS: BIG_PLATS, SITE_LABELS: SITE_LABELS });
+    // 合集主页里点某个作品 -> 打开真书并从那一话开始(openByDir 会设好 S.ci/S.pi 再渲染)
+    window.__openCollectionChapter = function (dir, ci) {
+      try { openByDir(dir, ci, 0); } catch (e) {}
+    };
+    // 合集里每个作品的原页(artworks 链接): 打开 / 复制
+    window.__openArtwork = function (url) {
+      if (!url) return;
+      try {
+        if (DISK && DISK.openUrlInBrowser) { DISK.openUrlInBrowser(url); return; }
+        if (DISK && DISK.openExternal) { DISK.openExternal(url); return; }
+      } catch (e) {}
+      try { copyText(url); } catch (e2) {}
+    };
+    window.__copyText = function (url) { try { copyText(url); } catch (e) {} };
     initShelfRender(Object.assign({},
       {COMICS: COMICS, GROUP_DIM_LABEL: GROUP_DIM_LABEL, GROUP_DIM_ORDER: GROUP_DIM_ORDER, SORT_ITEMS: SORT_ITEMS, VTID: VTID, elAlbumBar: elAlbumBar, elCatTabs: elCatTabs, elSearch: elSearch, elStat: elStat},
       {authorCtx: authorCtx, authorGroups: authorGroups, authorKey: authorKey, authorOf: authorOf, bookCmp: bookCmp, buildSearchHay: buildSearchHay, clampTags: clampTags, countIn: countIn, coverPage: coverPage, cur: cur, deleteMany: deleteMany, entryOf: entryOf, extractCardColor: extractCardColor, fillCtx: fillCtx, flyOpenComic: flyOpenComic, groupLabelFor: groupLabelFor, inAlbum: inAlbum, libEntry: libEntry, libSave: libSave, makeDraggable: makeDraggable, makeGroupDrop: makeGroupDrop, manageCat: manageCat, manifestOf: manifestOf, meta: meta, platformOf: platformOf, prog: prog, renderBookmarks: renderBookmarks, selHas: selHas, selRange: selRange, selToggle: selToggle, showCtx: showCtx, thumbOf: thumbOf, toggleFav: toggleFav, totalPages: totalPages, unitP: unitP, unitQ: unitQ, updateFilterBadge: updateFilterBadge, visibleDirs: visibleDirs, vtWrap: vtWrap}
@@ -513,6 +527,30 @@ initShelfSelect({ DISK: DISK, COMICS: COMICS });
     if (g) g.addEventListener("wheel", function (ev) { ev.stopPropagation(); }, { passive: true });
   })();
 
+  // 合集主页: 后退回书架 / 前进再回合集。退出时把合集记到 __colFwd, 前进键取用。
+  window.__exitCollection = function () {
+    try {
+      if (!S.collection) return false;
+      window.__colFwd = S.collection;
+      S.collection = "";
+      renderShelf();
+      hint("已返回书架");
+      return true;
+    } catch (e) { return false; }
+  };
+  window.__enterCollection = function (dir) {
+    try {
+      if (!dir) return false;
+      window.__colFwd = "";
+      S.collection = dir;
+      S.q = ""; S.authors = [];
+      if (elSearch) elSearch.value = "";
+      if (window.__qclearSync) window.__qclearSync();
+      renderShelf(); saveShelfView(true);
+      return true;
+    } catch (e) { return false; }
+  };
+
   // 鼠标侧键: 后退(3)=返回书架, 前进(4)=回到刚才那本书; 顺便屏蔽浏览器历史后退
   (function () {
     document.addEventListener("mousedown", function (ev) { if (ev.button === 3 || ev.button === 4) ev.preventDefault(); }, true);
@@ -526,10 +564,17 @@ initShelfSelect({ DISK: DISK, COMICS: COMICS });
       if (ev.button === 3) {
         if (inReader) { flyCloseComic(); return; }
         if (inHistory) { closeHistory(); return; }
+        if (S.collection) { window.__exitCollection(); return; }   // 合集主页
         // 书架：搜索框里有词（点了卡片上的标签/作者进来的）→ 等同于点左上角的 ✕，
         // 清空筛选并回到点击前那一屏。分类筛选（不填搜索框、没有 ✕）不在这里处理。
         var qc = document.getElementById("btn-qclear");
         if (elSearch && elSearch.value && qc) { qc.click(); return; }
+        return;
+      }
+      if (S.collection) return;   // 合集主页里前进键不做"重开上一本"
+      if (window.__colFwd) {       // 刚才从合集退出来的 -> 前进回到那个合集
+        window.__enterCollection(window.__colFwd);
+        hint("已回到合集");
         return;
       }
       if (!inReader) reopenLast();
@@ -822,6 +867,19 @@ initShelfSelect({ DISK: DISK, COMICS: COMICS });
     if (e.target && e.target.tagName === "INPUT") return;
     if (elModal && elModal.classList.contains("on")) { if (e.key === "Escape") closeModal(); return; }
     if (!comic) {
+      // 合集主页: 后退键能退回书架（用户是按"后撤键"这个习惯来的）
+      if (S.collection && (e.key === "Escape" || e.key === "Backspace" || (e.altKey && e.key === "ArrowLeft"))) {
+        e.preventDefault();
+        window.__exitCollection();
+        return;
+      }
+      if (!S.collection && e.altKey && e.key === "ArrowRight" && window.__colFwd) {
+        e.preventDefault();
+        var back = window.__colFwd;
+        window.__enterCollection(back);
+        hint("已回到合集");
+        return;
+      }
       if (e.key === "/") { e.preventDefault(); elSearch.focus(); return; }
       if ((e.key === "a" || e.key === "A") && (e.ctrlKey || e.metaKey)) { e.preventDefault(); setSel(visibleDirs()); renderShelf(); hint("已全选当前视图 " + SEL.length + " 本"); return; }
       if (e.key === "Escape") { selClear(); return; }

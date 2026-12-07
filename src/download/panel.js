@@ -408,7 +408,8 @@ export function buildGeneralPane(box, presetUrl, onResolved) {
         if (bd3) { bd3.classList.add("running"); bd3.textContent = "下载中…"; }
         bar.style.display = "block"; dlinfo.style.display = "flex"; dlsteps.style.display = "flex"; pct.style.display = "block"; log.style.display = "block";
         [ui, ni, fi, ti].forEach(function (x) { x.disabled = true; }); mc.disabled = true;
-        var res = await DISK.dlStart({ url: r.url, name: ni.value.trim(), from: fi.value, to: ti.value, chapters: chaptersArg || '', merge: !!mc.checked });
+        // author 传给主进程: pixiv 来源会按作者自动归入「<作者> 作品集」
+        var res = await DISK.dlStart({ url: r.url, name: ni.value.trim(), author: r.author || "", from: fi.value, to: ti.value, chapters: chaptersArg || '', merge: !!mc.checked });
         if (!res || !res.ok) {
           if (!S2.running) return;
           dlLog(S2, "启动失败: " + ((res && res.msg) || "未知错误"), "er");
@@ -1081,7 +1082,7 @@ export function showWorkList(S2, r, items, ui, ni, fi, ti, mc, cancelBtn, goBtn,
       else if (ev.type === "error") { dlLog(S2, "批量结束：" + (ev.message || "错误"), "er"); dlDone(S2, false); }
       else if (ev.type === "cancelled") { dlLog(S2, "已取消", "er"); dlDone(S2, false); }
     }, 'batch');
-    DISK.dlStartBatch({ jobs: jobs, from: r.url }).then(function (res) {
+    DISK.dlStartBatch({ jobs: jobs, from: r.url, book: (r && r.title) || "" }).then(function (res) {
       if (!res || !res.ok) { dlLog(S2, "启动失败: " + ((res && res.msg) || "未知错误"), "er"); dlDone(S2, false); }
     });
   }
@@ -1179,6 +1180,37 @@ export function showPickList(S2, r, items, ui, ni, fi, ti, mc, cancelBtn, goBtn,
     var picked = [];
     for (var i = 0; i < items.length; i++) if (checks[i].checked) picked.push(items[i]);
     if (!picked.length) { hint("先勾选至少一个"); return; }
+    // 「浏览器标签」这类待挑列表必须逐本批量下载: 后端不再接受把整个列表当一本书下
+    // (那样只会得到 0 张 0 KB)。列表模式(下载前预览开着)以前漏了这条分支。
+    if (/^browsertabs:/i.test(String(r.url || ""))) {
+      var bJobs = picked.map(function (it) { return { url: it.url, name: it.title || "", pages: "" }; });
+      if (!bJobs.length) { hint("先勾选至少一个"); return; }
+      if (!DISK.dlStartBatch) { hint("这个版本不支持批量下载，请用最新版书库 App 打开"); return; }
+      grid.remove(); toolbar.remove(); head.remove(); foot2.remove();
+      bar.style.display = "block"; dlinfo.style.display = "flex"; dlsteps.style.display = "flex"; pct.style.display = "block"; log.style.display = "block";
+      var footb = document.getElementById("mfoot");
+      if (footb) footb.style.display = "flex";
+      cancelBtn.textContent = "取消下载";
+      cancelBtn.onclick = function () { if (S2.running && DISK.dlBatchCancel) DISK.dlBatchCancel(); };
+      S2.running = true; window._dlRunning = true; S2.src = "dl";
+      bgBtn.style.display = "";
+      goBtn.style.display = "none";
+      window.mangaLib.onDownload(function (ev) {
+        if (!ev) return;
+        if (ev.type === "batch-start") { dlLog(S2, "开始下载 " + ev.total + " 本"); }
+        else if (ev.type === "work-start") { dlLog(S2, "[" + (ev.index + 1) + "/" + ev.total + "] " + ev.title); }
+        else if (ev.type === "work-done") { dlLog(S2, (ev.ok ? "完成 " : "失败 ") + ev.title + (ev.ok ? ("　" + (ev.images || 0) + " 张") : ""), ev.ok ? "ok" : "er"); }
+        else if (ev.type === "prog") { if (bar) bar.style.width = (ev.total ? Math.round((ev.got || 0) / ev.total * 100) : 0) + "%"; }
+        else if (ev.type === "log") { dlLog(S2, "  " + ev.line); }
+        else if (ev.type === "done") { dlLog(S2, "全部结束：成功 " + ((ev.summary && ev.summary.chapters) || 0) + " 本", "ok"); dlDone(S2, true); }
+        else if (ev.type === "error") { dlLog(S2, "批量结束：" + (ev.message || "错误"), "er"); dlDone(S2, false); }
+        else if (ev.type === "cancelled") { dlLog(S2, "已取消", "er"); dlDone(S2, false); }
+      }, 'batch');
+      DISK.dlStartBatch({ jobs: bJobs, from: r.url }).then(function (res2) {
+        if (!res2 || !res2.ok) { dlLog(S2, "启动失败: " + ((res2 && res2.msg) || "未知错误"), "er"); dlDone(S2, false); }
+      });
+      return;
+    }
     // 构造 --pick 参数: EH 用 gid|url; pixiv 用 id,id
     var pickStr;
     if (r.galleries) {

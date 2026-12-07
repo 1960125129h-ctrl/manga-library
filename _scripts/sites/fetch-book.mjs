@@ -159,6 +159,13 @@ if (!url && argv.includes("--tag-next")) url = arg("tag-next");   // 续取模�
   // 从带 --remote-debugging-port=9333 的 Chrome 读标签, 当"容器"返回给界面, 复用同一套列表 UI。
   // 待挑列表存在 _scripts/jm/pending.json: 收下的会累积、关弹窗不丢、已入库的自动移出。
   if (/^browsertabs:/i.test(String(url || ''))) {
+    // 这里是「容器列表」: 只有 --probe(界面铺勾选网格)才允许返回列表。
+    // 真下载必须由界面把勾中的作品逐本送进 dlStartBatch；否则会把整个待挑列表当一本书下，
+    // 结果就是 0 张 0 KB，还要在书库里建一个空目录。
+    if (!PROBE) {
+      say('@@RESULT@@' + JSON.stringify({ ok: false, msg: '「浏览器标签」是待挑列表，不能整包下载：请在列表里勾选作品后点「下载选中」' }));
+      process.exit(2);
+    }
     const fsx = await import('node:fs');
     const PENDING = path.join(LIB, '_scripts', 'jm', 'pending.json');
     const LIBJ = path.join(LIB, 'library.json');
@@ -190,7 +197,7 @@ if (!url && argv.includes("--tag-next")) url = arg("tag-next");   // 续取模�
       tabs = (list || []).filter((x) => x.type === 'page' && x.url && !/^(devtools:|chrome:|about:)/i.test(x.url));
     } catch (e) {
       say('@@RESULT@@' + JSON.stringify({ ok: false, msg: '连不上浏览器调试端口 ' + BT_PORT }));
-      process.exit(0);
+      process.exit(2);   // 之前是 0: 主进程当成下载成功, 还会接着增量重建一个空目录
     }
     if (mode === 'current') {
       const probe = async (t) => new Promise((res) => {
@@ -205,7 +212,7 @@ if (!url && argv.includes("--tag-next")) url = arg("tag-next");   // 续取模�
       });
       const pr = await Promise.all(tabs.map((t) => probe(t).then((v) => ({ t, v }))));
       const vis = pr.filter((p) => p.v === 'visible');
-      if (!vis[0]) { say('@@RESULT@@' + JSON.stringify({ ok: false, msg: '没找到你正在看的那个标签' })); process.exit(0); }
+      if (!vis[0]) { say('@@RESULT@@' + JSON.stringify({ ok: false, msg: '没找到你正在看的那个标签' })); process.exit(2); }
       tabs = [vis[0].t];
     }
     const works = tabs.filter((t) => isWork(t.url));
@@ -248,7 +255,10 @@ const adapter = pick(url);
 if (!adapter) { say('暂不支持该站点: ' + url); if (PROBE) say('@@RESULT@@' + JSON.stringify({ ok: false, msg: '暂不支持该站点' })); process.exit(1); }
 // EH Tag 批量下载: 识别 tag 页 URL, 走批量分支
 const isTagBatch = !!(adapter.matchTag && adapter.matchTag(url));
-const skipResolve = PROBE && adapter.id === 'pixiv' && /\/users\//i.test(url);   // probe 模式下 pixiv 用户链接跳过 resolve(省一次 API)
+// 以前这里为了省一次 API, 让 pixiv 作者页在 probe 模式跳过 resolve,
+// 结果书名兜底成「未命名」, 界面把它当书名填进输入框, 下载时整批全进 漫画/未命名/。
+// 一次 /ajax/user/<uid> 的代价远小于建错目录, 直接去掉这个优化。
+const skipResolve = false;
 // resolve 失败原来被 .catch(() => ({})) 静静吞掉，结果书名变成「未命名」、目录建错。
 // 现在把原因打出来，界面和日志都能看见。
 const meta = (isTagBatch || skipResolve) ? {} : checkMeta(
@@ -257,7 +267,8 @@ const meta = (isTagBatch || skipResolve) ? {} : checkMeta(
 );
 if (!isTagBatch && !skipResolve && !(meta && meta.title)) say('  [警告] 没拿到书名，将用「未命名」建目录（建议在下载面板手动填书名）');
 const safe = (s) => String(s || '').replace(/[\\/:*?"<>|]/g, '_').replace(/[\s.]+$/, '').slice(0, 120);
-const book = arg('dir') || safe(meta.title) || '未命名';
+const pubUid = (String(url).match(/(?:^|\/)users\/(\d+)/) || [])[1] || '';
+const book = arg('dir') || safe(meta.title) || (pubUid ? ('pixiv用户' + pubUid + ' 作品集') : '未命名');
 if (PROBE) {   // 只报元数据 + 话数
   if (isTagBatch) {   // tag 列表: 首屏只取 4 页(100 本)就返回, 后面按需再取(界面滚到底/点按钮时)
     say('站点: ' + adapter.id + ' | EH Tag 批量下载: ' + url);
@@ -819,12 +830,16 @@ if (groups.length > 1 || (groups[0] || '')) {
 }
 
 /* ---------- 命名: 第N话/第N卷这种规范名照旧; 番外/插图/附录等用站点真实标题(带两位序号保序) ---------- */
+// 作品集里一个作品就是一话, 不编号: 排序交给 manifest(按 pixiv 作品 id 降序),
+// 这样新作品下载后自动排最前, 不用把已有目录全部改名。
+const IS_COLL = /作品集$/.test(book);
 function chDirName(c, n) {
   let raw = c.title;
   if (raw && typeof raw === 'object') raw = raw.text || raw.title || raw.cn || raw.jp || JSON.stringify(raw);
   const t = String(raw || '').trim();
   const m = t.match(/^第?\s*(\d{1,4})\s*[话話卷]$/);
   if (m) return '第' + String(parseInt(m[1], 10)).padStart(2, '0') + (/卷$/.test(t) ? '卷' : '話');
+  if (IS_COLL) return safe(t).slice(0, 60) || ('作品' + (c.id || n));
   if (t) return String(n).padStart(2, '0') + ' ' + safe(t).slice(0, 60);
   return '第' + String(n).padStart(2, '0') + '話';
 }
@@ -854,7 +869,10 @@ for (const g of groups) {
     } else {
       name = chDirName(c, maxSeq + i + 1);
     }
-    if (usedName[bookOf(g) + '/' + name]) { let k = 2; while (usedName[bookOf(g) + '/' + name + ' (' + k + ')']) k++; name += ' (' + k + ')'; }
+    if (usedName[bookOf(g) + '/' + name]) {
+      if (IS_COLL && c.id) name = name + '_' + c.id;   // 作品集重名: 用作品 id 区分, 保留可读标题
+      else { let k = 2; while (usedName[bookOf(g) + '/' + name + ' (' + k + ')']) k++; name += ' (' + k + ')'; }
+    }
     usedName[bookOf(g) + '/' + name] = 1;
     plan.push({ c: c, book: bookOf(g), dir: path.join(bdir, name), label: name });
   });

@@ -38,6 +38,11 @@ def log(msg):
     print(msg, flush=True)
 
 
+# 图片级进度：before_photo 重置，after_image 累加，心跳线程读它报进度。
+_PROGRESS = {"idx": 0, "done": 0, "total": 0}
+_PROGRESS_LOCK = threading.Lock()
+
+
 def port_open(port, host="127.0.0.1", timeout=0.25):
     try:
         with socket.create_connection((host, port), timeout=timeout):
@@ -90,8 +95,45 @@ def _vol_key(s):
     return tuple(_VOL_RE.findall(s or ""))
 
 
-def resolve_book_name(base, title):
+_LIB_ID_INDEX = {}
+
+
+def lib_book_by_id(base, album_id):
+    """album id -> 库内已有的书目录名。
+
+    换通道之后站点给的书名会变（简/繁、全/半角都有），编辑距离认不出来，
+    同一本会被拆成两个目录。id 不会变，library.json 里每条都记了 source.url，用它兜底。
+    """
+    key = str(album_id or "").strip()
+    if not key:
+        return None
+    if not _LIB_ID_INDEX:
+        try:
+            with open(os.path.join(os.path.dirname(base), "library.json"), encoding="utf-8") as fp:
+                data = json.load(fp)
+            for k, v in (data.get("comics") or {}).items():
+                url = str(((v or {}).get("source") or {}).get("url") or "")
+                m = re.search(r"/(?:album|photo)/(\d+)", url)
+                if m:
+                    _LIB_ID_INDEX[m.group(1)] = k
+        except Exception:
+            pass
+    hit = _LIB_ID_INDEX.get(key)
+    if not hit:
+        return None
+    # 按 "漫画/" 前缀切，不能用 split("/", 1)：书名里本身可能带斜杠（如「送妻檔案 2/3」）
+    prefix = os.path.basename(base.rstrip("\\/")) + "/"
+    if not hit.startswith(prefix):
+        return None
+    name = hit[len(prefix):]
+    return name if os.path.isdir(os.path.join(base, name)) else None
+
+
+def resolve_book_name(base, title, album_id=None):
     """库里有同名（含简繁差异）目录就沿用，避免同一本被拆成两个目录。"""
+    by_id = lib_book_by_id(base, album_id)
+    if by_id:
+        return by_id
     want = safe_name(title)
     key = (base, want)
     if key in _BOOK_CACHE:
@@ -149,7 +191,8 @@ def main():
     ap.add_argument("--to", dest="end", type=int, default=0)
     ap.add_argument("--photo-workers", type=int, default=4)
     ap.add_argument("--image-workers", type=int, default=16)
-    ap.add_argument("--impl", default="api", choices=["api", "html"])
+    ap.add_argument("--impl", default="api", choices=["api", "html"],
+                    help="api=APP接口(/chapter)，html=网页接口(/photo)。2026-12-03 起网页端 403/域名 SSL 被掐，默认 api")
     ap.add_argument("--proxy", default="")
     ap.add_argument("--no-proxy", action="store_true")
     ap.add_argument("--suffix", default="", help="图片格式转换，如 .webp；留空=保留原格式")
@@ -163,6 +206,14 @@ def main():
         MissingAlbumPhotoException, JmcomicException,
     )
 
+    # 站点现在对默认域名 www.cdnutc.club 只回「空 images」：
+    # 2026-12-03 实测 cdnutc.club 0/3 全空，cdngwc.club / cdnhjk.net 6/6 满页。
+    # jmcomic 的 auto_update_domain 会把域名换成 cdnutc.club，正是空图的来源，
+    # 所以这里关掉自动更新，改用实测能用的域名轮换（上游 2.7.13 走的是另一条路：
+    # 空图下沉到响应校验后自动换域名重试）。
+    API_DOMAINS = ["www.cdngwc.club", "www.cdnhjk.net", "www.cdngwc.net", "www.cdnutc.cc"]
+    JmModuleConfig.FLAG_API_CLIENT_AUTO_UPDATE_DOMAIN = False
+
     base_dir = os.path.join(os.path.abspath(args.lib), args.cat)
     os.makedirs(base_dir, exist_ok=True)
 
@@ -170,52 +221,85 @@ def main():
     proxies = {"http": proxy, "https": proxy} if proxy else None
 
     # ---- 目录规则: 200 行就能对齐现有库结构 漫画\<书名>\第NN話\ ----
-    JmModuleConfig.AFIELD_ADVICE["folder"] = lambda album: resolve_book_name(base_dir, album.name)
+    JmModuleConfig.AFIELD_ADVICE["folder"] = (
+        lambda album: resolve_book_name(base_dir, album.name, getattr(album, "album_id", None))
+    )
     JmModuleConfig.PFIELD_ADVICE["folder"] = lambda photo: "第%02d話" % max(1, photo.album_index or 1)
 
-    option_dict = {
-        "log": bool(args.verbose),
-        "dir_rule": {"rule": "Bd/Afolder/Pfolder", "base_dir": base_dir},
-        "client": {
-            "impl": args.impl,
-            "retry_times": 5,
-            "domain": [],
-            "postman": {
-                "type": "curl_cffi",
-                "meta_data": {
-                    "impersonate": "chrome",
-                    "headers": None,
-                    "proxies": proxies,
-                    # 代理(Clash 之类)会做 TLS 中间人，curl_cffi 的 chrome 指纹 + 代理证书链
-                    # 经常对不上，报 "curl: (77) error adding CA certificates"。关掉校验绕开。
-                    "verify": False,
+    def build_option(impl_name, api_domain=None):
+        """按通道名造 option。
+        换通道重试必须新建：client 是绑在 option 上的，复用旧 option 等于还在旧通道里。
+        api_domain 指定本次只用哪个 API 域名（空/多域名时 jmcomic 自己轮询）。"""
+        dom = []
+        if impl_name == "api":
+            dom = [api_domain] if api_domain else list(API_DOMAINS)
+        return JmOption.construct({
+            "log": bool(args.verbose),
+            "dir_rule": {"rule": "Bd/Afolder/Pfolder", "base_dir": base_dir},
+            "client": {
+                "impl": impl_name,
+                "retry_times": 5,
+                "domain": dom,
+                "postman": {
+                    "type": "curl_cffi",
+                    "meta_data": {
+                        "impersonate": "chrome",
+                        "headers": None,
+                        "proxies": proxies,
+                        # 代理(Clash 之类)会做 TLS 中间人，curl_cffi 的 chrome 指纹 + 代理证书链
+                        # 经常对不上，报 "curl: (77) error adding CA certificates"。关掉校验绕开。
+                        "verify": False,
+                        # 不给 timeout，curl_cffi 遇到半死的连接会一直挂着：
+                        # 表现就是「一张图下不动、整本不动、心跳一直刷解析中」。
+                        "timeout": 25,
+                    },
                 },
             },
-        },
-        "download": {
-            "cache": True,
-            "image": {"decode": True, "suffix": (args.suffix or None)},
-            "threading": {"image": max(1, args.image_workers), "photo": max(1, args.photo_workers)},
-        },
-    }
-    option = JmOption.construct(option_dict)
+            "download": {
+                "cache": True,
+                "image": {"decode": True, "suffix": (args.suffix or None)},
+                "threading": {"image": max(1, args.image_workers), "photo": max(1, args.photo_workers)},
+            },
+        })
+
+    option = build_option(args.impl)
     log("[配置] 库=%s | 客户端=%s | 代理=%s | 章节并发=%d 图片并发=%d"
         % (base_dir, args.impl, proxy or "直连", args.photo_workers, args.image_workers))
 
     def photo_dir(album, idx):
         """自己按目录规则算话目录，不依赖 jmcomic 内部 save_path 状态。
         书名走 resolve_book_name，保证与 dir_rule 写盘的位置一致（含简繁匹配）。"""
-        return os.path.join(base_dir, resolve_book_name(base_dir, album.name), "第%02d話" % max(1, int(idx or 1)))
+        name = resolve_book_name(base_dir, album.name, getattr(album, "album_id", None))
+        return os.path.join(base_dir, name, "第%02d話" % max(1, int(idx or 1)))
 
     def count_images(d):
         if not d or not os.path.isdir(d):
             return 0
         return len([f for f in os.listdir(d) if f.lower().endswith(IMG_EXTS)])
 
+    def album_empty(album, downloader):
+        """这本的每一话页列表都是空的 → 判定成「接口返回了空 images」。
+        只要有任意一话拿到页名，就不算通道问题，按正常流程走。"""
+        try:
+            photos = list(album)
+        except Exception:
+            return False
+        if not photos:
+            return False
+        try:
+            return all(len(p) == 0 for p in photos)
+        except Exception:
+            return False
+
     class RangeDownloader(JmDownloader):
         """区间过滤：在 album 层裁掉不下载的话（不在 photo 层逐个发请求）。"""
 
         def before_album(self, album):
+            # 必须走父类：父类在这里 download_success_dict.setdefault(album, {})，
+            # 漏掉它会让 after_image 里 self.download_success_dict[album] 直接 KeyError，
+            # 每张图下完都被记成「图片下载失败」。
+            super().before_album(album)
+            self.empty_photos = []   # 页列表为空的话（APP 接口返回空 images 时的唯一证据）
             if args.start or args.end:
                 keep = []
                 for e in getattr(album, "episode_list", []) or []:
@@ -232,6 +316,8 @@ def main():
                 log("  [区间] 只下 %s..%s，共 %d 话" % (args.start or 1, args.end or "末", len(keep)))
 
         def before_photo(self, photo):
+            # 同上：父类在这里登记 download_success_dict[album][photo]。
+            super().before_photo(photo)
             idx = max(1, photo.album_index or 1)
             # 进话之前先看目录里已经有几张：已有全部就明说"跳过"，
             # 别像以前那样一声不吭让 jmcomic 的 cache 静默过一遍（用户会以为卡死）
@@ -241,16 +327,48 @@ def main():
             except Exception:
                 have = 0
             try:
-                total = int(getattr(photo, "page_count", 0) or 0)
+                pages = len(photo)
             except Exception:
-                total = 0
+                pages = 0
+            try:
+                meta_pages = int(getattr(photo, "page_count", 0) or 0)
+            except Exception:
+                meta_pages = 0
+            # pages=0 但 meta_pages>0 = 接口给了空 images，不是这本真的没图。
+            # 这两种必须分开显示，否则日志上看起来完全一样。
+            total = pages or meta_pages
+            if pages == 0 and meta_pages:
+                log("  !!  第%02d話 页列表为空（接口返回空 images；专辑元数据 %d 页）" % (idx, meta_pages))
+            with _PROGRESS_LOCK:
+                _PROGRESS.update(idx=idx, done=0, total=total)
             if total and have >= total:
                 log("  ==  第%02d話 已存在 %d/%d 张，跳过" % (idx, have, total))
             else:
                 log("  -> 第%02d話 开始（已有 %d 张%s）" % (idx, have, ("，共 %d 页" % total) if total else ""))
 
+        def after_image(self, image, img_save_path):
+            # 兜底登记：即便别的钩子被覆盖漏了 super()，这里也不会再 KeyError
+            photo = getattr(image, "from_photo", None)
+            al = getattr(photo, "from_album", None) if photo is not None else None
+            if al is not None:
+                self.download_success_dict.setdefault(al, {})
+                self.download_success_dict[al].setdefault(photo, [])
+            with _PROGRESS_LOCK:
+                _PROGRESS["done"] += 1
+            super().after_image(image, img_save_path)
+
         def after_photo(self, photo):
+            super().after_photo(photo)
             idx = max(1, photo.album_index or 1)
+            try:
+                if len(photo) == 0:
+                    # 页列表为空：jmcomic 不报错、图片迭代 0 次就直接到这里，
+                    # 不记下来的话整本会被当成「下完了 0 张」，上层完全看不出异常。
+                    if not hasattr(self, "empty_photos"):
+                        self.empty_photos = []
+                    self.empty_photos.append(photo.photo_id)
+            except Exception:
+                pass
             try:
                 al = getattr(photo, "from_album", None) or album_ref[0]
                 n = count_images(photo_dir(al, idx))
@@ -266,9 +384,21 @@ def main():
         log("[专辑] JM%s" % aid)
         # 解析心跳：解析一本要 60~130 秒，期间原来一个字都不打，界面上跟死了一样
         _hb_stop = threading.Event()
-        def _heartbeat(_t0=time.time()):
-            while not _hb_stop.wait(15):
-                log("    …解析中（已 %.0f 秒）" % (time.time() - _t0))
+        with _PROGRESS_LOCK:
+            _PROGRESS.update(idx=0, done=0, total=0)
+        _t0 = time.time()
+        def _heartbeat():
+            last, last_done = time.time(), 0
+            while not _hb_stop.wait(10):
+                now = time.time()
+                with _PROGRESS_LOCK:
+                    idx, done, total = _PROGRESS["idx"], _PROGRESS["done"], _PROGRESS["total"]
+                if idx:
+                    log("    …第%02d話 %d/%s 张（近 %.0f 秒 +%d 张，本专辑累计 %.0f 秒）"
+                        % (idx, done, total or "?", now - last, max(0, done - last_done), now - _t0))
+                else:
+                    log("    …解析中（已 %.0f 秒）" % (now - _t0))
+                last, last_done = now, done
         _hb = threading.Thread(target=_heartbeat, daemon=True)
         _hb.start()
         try:
@@ -299,26 +429,62 @@ def main():
                 })
                 continue
 
+            # 两个通道各有各的盲区：html 看不到「仅登录用户可见」的本子（直接报不存在），
+            # api 会间歇性返回空 images。按顺序都试一遍，谁先给出真页数就用谁。
             album = None
+            downloader = None
             last_err = None
-            for attempt in range(1, 4):
-                try:
-                    album_ref[0] = None
-                    downloader = RangeDownloader(option)
-                    album = downloader.download_album(aid)
-                    album_ref[0] = album
-                    last_err = None
-                    _hb_stop.set()
+            impl_used = args.impl
+            impl_order = [args.impl] + [x for x in ("html", "api") if x != args.impl]
+            for impl_try in impl_order:
+                # api 的空图列表是随机的（同一天实测 2/16 到 10/10 都出现过），
+                # 单次空不代表这本拿不到，多刷几轮再判死。
+                rounds = max(5, len(API_DOMAINS)) if impl_try == "api" else 1
+                for r_i in range(1, rounds + 1):
+                    dom_pick = None
+                    if impl_try == "api":
+                        dom_pick = API_DOMAINS[(r_i - 1) % len(API_DOMAINS)]
+                        log("  [api 域名] %s（第 %d/%d 轮）" % (dom_pick, r_i, rounds))
+                    opt_used = build_option(impl_try, dom_pick)
+                    al_try = None
+                    dl_try = None
+                    for attempt in range(1, 4):
+                        try:
+                            album_ref[0] = None
+                            dl_try = RangeDownloader(opt_used)
+                            al_try = dl_try.download_album(aid)
+                            album_ref[0] = al_try
+                            last_err = None
+                            break
+                        except Exception as e:
+                            # 不能只捕 JmcomicException：html 通道拿域名那步失败是 curl_cffi 的
+                            # SSLError，漏掉它整本就直接判死，根本不会切到 api 通道。
+                            last_err = e
+                            al_try = None
+                            log("  [%s 第%d次失败] %s: %s" % (impl_try, attempt, type(e).__name__, str(e)[:100].replace("\n", " ")))
+                            time.sleep(2 * attempt)
+                    if al_try is None:
+                        break
+                    if album_empty(al_try, dl_try):
+                        log("  [降级] %s 通道页列表全空（返回空 images）第 %d/%d 轮" % (impl_try, r_i, rounds))
+                        continue
+                    album, downloader, impl_used = al_try, dl_try, impl_try
                     break
-                except JmcomicException as e:
-                    last_err = e
-                    log("  [重试 %d/3] %s" % (attempt, str(e)[:120].replace("\n", " ")))
-                    time.sleep(2 * attempt)
+                if album is not None:
+                    break
             _hb_stop.set()   # 不管成没成，都停掉解析心跳
             if album is None:
-                raise last_err if last_err else RuntimeError("下载失败")
+                if last_err is not None:
+                    raise last_err
+                # JmcomicException 在 2.7.12 里要 context 参数，这里只是个「没结果」的哨兵，
+                # 用 RuntimeError，外层 except Exception 会把它记成 failed。
+                raise RuntimeError("两个通道的页列表都为空（接口返回空 images）")
             if downloader.download_failed_photo:
                 log("  [警告] 失败的话: %s" % downloader.download_failed_photo)
+            if downloader.download_failed_image:
+                log("  [警告] %d 张图片最终失败，前 3 条原因: %s"
+                    % (len(downloader.download_failed_image),
+                       " | ".join(str(e)[:100] for _, e in downloader.download_failed_image[:3])))
             chapters = []
             for p in album:
                 idx = max(1, p.album_index or 1)
@@ -330,7 +496,7 @@ def main():
                     "dir": d,
                     "images": count_images(d),
                 })
-            book_dir = os.path.join(base_dir, resolve_book_name(base_dir, album.name))
+            book_dir = os.path.join(base_dir, resolve_book_name(base_dir, album.name, getattr(album, "album_id", None)))
             result["albums"].append({
                 "id": aid,
                 "title": album.name,
@@ -338,6 +504,7 @@ def main():
                 "author": " / ".join(album.authors) if album.authors else "",
                 "tags": list(getattr(album, "tags", []) or []),
                 "page_count": getattr(album, "page_count", 0),
+                "impl": impl_used,
                 "chapters": chapters,
             })
             log("[完成] %s -> %s (%d 话, %d 话有图)"
