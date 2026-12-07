@@ -1253,6 +1253,7 @@ ipcMain.handle('dl:start', async (e, opts) => {
   if (opts.pick) args.push('--pick', String(opts.pick));   // 前端勾选的列表(gid|url;gid2|url2 或 id1,id2)
   if (opts.chapters) args.push('--chapters', String(opts.chapters));   // 前端勾选的话序号 "1,3,5-8"
   if (opts.pages) args.push('--pages', String(opts.pages));   // 前端勾选的页号 "1,3,5-8"(下载前预览用)
+  if (opts.chapterId) args.push('--chapter-id', String(opts.chapterId));   // 页勾选时锁定预览所属的那一章
   dlActive = true; pendingReload = false;   // jmRunning 归源站更新/jm 任务独立使用, 双路并行各自管自己的静默标记
   logLine('下载', '[开始] ' + url + ' -> ' + safe(dirName) + (args.indexOf('--from') >= 0 ? ' [' + args.slice(args.indexOf('--from')).join(' ') + ']' : ''));
   dlProc = spawn(NODE_BIN, args, { cwd: LIB, env: { ...process.env } });
@@ -2688,6 +2689,7 @@ ipcMain.handle('dl:thumb', async (e, req) => {
     if (/(^|\.)ehgt\.org$|\.e-hentai\.org$|\.exhentai\.org$/.test(host)) o.referer = 'https://e-hentai.org/';
     else if (/(^|\.)pximg\.net$/.test(host)) o.referer = 'https://www.pixiv.net/';
     else if (/(^|\.)nhentai\.net$/.test(host)) o.referer = 'https://nhentai.net/';
+    else if (/xhscdn\.com$|xiaohongshu\.com$/.test(host)) o.referer = 'https://www.xiaohongshu.com/';
   }
   // 缓存键必须带裁切参数: 否则整张 sprite 的缓存会把裁切分支短路(踩过一次)
   const cropKey = (typeof o.cl === 'number') ? ('#' + o.cl + ',' + (o.ct || 0) + '#' + (o.cw || 0) + 'x' + (o.ch || 0)) : '';
@@ -2789,6 +2791,33 @@ async function openInDebugBrowser(u) {
     return { ok: false, msg: String(e3 && e3.message || e3) };
   }
 }
+// 清站点抓取缓存(重新获取用): 整份删掉图片/整本缓存, 页面缓存只去掉这个 url 的键
+ipcMain.handle('site:clear-cache', async (e, url) => {
+  const sites = path.join(LIB, '_scripts', 'sites');
+  let removed = 0;
+  try {
+    for (const f of ['cache-xhs-imgs.json', 'cache-xhs-all.json']) {
+      const p = path.join(sites, f);
+      if (fs.existsSync(p)) { fs.unlinkSync(p); removed++; }
+    }
+  } catch (e1) {}
+  try {
+    const u = String(url || '');
+    for (const f of ['cache-xhs-pages.json', 'cache-pixiv.json', 'cache-x.json', 'cache-douyin.json']) {
+      const p = path.join(sites, f);
+      if (!fs.existsSync(p)) continue;
+      let all = {};
+      try { all = JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e2) { continue; }
+      let hit = false;
+      for (const k of Object.keys(all)) {
+        if (u && (k === u || k.indexOf(u) === 0 || u.indexOf(k) === 0)) { delete all[k]; hit = true; }
+      }
+      if (hit) { fs.writeFileSync(p, JSON.stringify(all), 'utf8'); removed++; }
+    }
+  } catch (e3) {}
+  return { ok: true, removed: removed };
+});
+
 ipcMain.handle('browser:openUrl', async (e, url) => {
   const u = String(url || '');
   if (!/^https?:\/\//i.test(u)) return { ok: false, msg: '不是 http(s) 链接' };

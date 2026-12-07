@@ -643,6 +643,8 @@ function bindHScrollWheel() {
     if (S.zoom) return;                                    // 放大态交还原生
     if (S.mode !== "hscroll" && S.mode !== "hspread") return;
     if (!S.wheel) return;                                  // 关掉"滚轮翻页"就直通
+    try { window.__stripScrollAt = Date.now(); } catch (e) {}   // 短章节兜底要用：确认用户真的在滚，而不是刚打开
+
     if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;    // 触控板横滑直通
     e.preventDefault();
     var dy = (e.deltaMode === 1) ? e.deltaY * 16 : e.deltaY;   // 行滚动单位换算成像素
@@ -662,7 +664,8 @@ function bindHScrollWheel() {
     // 转正交给 checkChBreak —— 这样是"顺下去"，不是重建画布后跳过去。
     if (dStep > 0 && elStage.querySelector(".chbreak")) {
       var nx2 = nextExtraCenterX();
-      if (nx2 != null) { animateScrollX(nx2); setTimeout(checkChBreak, 90); return; }
+      if (nx2 != null && Math.abs(nx2 - elStage.scrollLeft) > 6) { animateScrollX(nx2); setTimeout(checkChBreak, 90); return; }
+      // 目标点已经贴边（滚不动了）：继续走下面的转正/换话兜底，别原地空转
       // 预接页已经走到最后一个：先试着转正，转不了就直接进下一话（绝不卡在最右端）
       if (maybePromoteNext()) { resetChPreload(); try { renderChapters(); } catch (e) {} return; }
       resetChPreload(); nextChapter(); return;
@@ -676,6 +679,7 @@ function bindHScrollWheel() {
   let ebRaf = 0;
   elStage.addEventListener("scroll", function () {
     if (S.mode !== "hscroll" && S.mode !== "hspread") return;
+    try { window.__stripScrollAt = Date.now(); } catch (e) {}   // 触控板横滑/拖滚动条也走这里
     if (chCheckTimer) clearTimeout(chCheckTimer);
     chCheckTimer = setTimeout(function () { chCheckTimer = 0; checkChBreak(); }, 50);
     // 防剧透：清晰区跟随当前页宽度、左右按位置开关（用 rAF 合并成每帧最多一次）

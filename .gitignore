@@ -73,6 +73,7 @@ _scripts/sites/*cookies*
 _scripts/sites/cache-x.json
 _scripts/sites/cache-x-pages.json
 _scripts/sites/cache-douyin.json
+_scripts/sites/cache-xhs*.json
 
 # 布局审计工具产物（ui_contract 写入，本地自用）
 .dsh-ui-layout/

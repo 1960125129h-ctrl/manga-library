@@ -209,9 +209,9 @@ let pendingNext = null;
 
 /* 找落点章节：第一个「有第 2 页」的；都不够就退到链条最后一个 */
 function pickLanding(chain) {
-  var target = null;
-  for (var i = 0; i < chain.length; i++) { if (chain[i].count > 1) { target = chain[i]; break; } }
-  if (!target) target = chain[chain.length - 1];
+  // 取紧邻的下一话（短话也让它转正）。以前只认「有第 2 页」的章节，
+  // 结果 1~2 页的短话会被整个跳过，直接落到再下一话。
+  var target = chain[0] || null;
   var pageIdx = Math.min(1, Math.max(0, (target && target.count ? target.count : 1) - 1));
   return { target: target, pageIdx: pageIdx };
 }
@@ -228,9 +228,19 @@ export function maybePromoteNext() {
   if (!tp) return false;
   var st = elStage.getBoundingClientRect(), a = tp.getBoundingClientRect();
   if (!a.width) return false;
-  // 提前一点触发：第 4 页中心进入中线右侧 120px 内就算"到了"。
-  // 等它真的越过中线，滚轮动画早就跑到第 5 页了 —— 那时候再转正就会把画面拽回去一页。
-  if ((a.left + a.width / 2) > (st.left + st.width / 2 + 120)) return false;
+  // 提前一点触发：落点页中心进入中线右侧 120px 内就算"到了"。
+  // 等它真的越过中线，滚轮动画早就跑过头了 —— 那时候再转正就会把画面拽回去一页。
+  if ((a.left + a.width / 2) > (st.left + st.width / 2 + 120)) {
+    // 短章节兜底：下一话只有 1~2 页时，本话+中割+预接页的总宽度常常不到一屏，
+    // 画面根本滚不动，落点页永远过不了中线 —— 结果就是死卡在这一话末尾。
+    // 判据：已经滚到最右（或本来就滚不动），且刚刚用户确实在滚。
+    var maxSl = elStage.scrollWidth - elStage.clientWidth;
+    var atEnd = maxSl <= 2 || elStage.scrollLeft >= maxSl - 40;   // 40px 容差: 末页常停在离最大值十几像素处
+    var recent = (Date.now() - (window.__stripScrollAt || 0)) < 1500;
+    var lastPage = true;
+    try { lastPage = S.pi >= (pages().length - 1); } catch (e) { lastPage = true; }
+    if (!(atEnd && recent && lastPage)) return false;
+  }
   var ok = promoteNextChapter();
   promoteLock = Date.now() + (ok ? 1500 : 300);   // 成功锁久一点；失败 300ms 后允许再试
   return ok;

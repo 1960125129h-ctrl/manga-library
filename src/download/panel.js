@@ -256,6 +256,14 @@ export function buildGeneralPane(box, presetUrl, onResolved) {
     var mt2 = document.createElement("span"); mt2.textContent = "把这本书的所有图片合并到一个文件夹（不按话分文件夹）";
     mg.appendChild(mc); mg.appendChild(mt2); box.appendChild(mg);
 
+    var rg = document.createElement("label");
+    rg.style.cssText = "display:flex;align-items:center;gap:8px;margin-top:6px;cursor:pointer";
+    var rc = document.createElement("input"); rc.type = "checkbox"; rc.id = "dl-refresh"; rc.style.width = "auto";
+    var rt = document.createElement("span");
+    rt.textContent = "重新获取链接内容（清掉旧缓存，以这次抓到为准；被限流后列表不全时用它补全）";
+    rt.title = "勾上后点「解析」或「开始下载」，会先删掉这个站的抓取缓存（图片列表/整本序列），重新抓一遍";
+    rg.appendChild(rc); rg.appendChild(rt); box.appendChild(rg);
+
     var st = document.createElement("div"); st.className = "stat"; st.style.display = "none"; box.appendChild(st);
     var bar = document.createElement("div"); bar.id = "dlbar"; bar.style.display = "none";
     var bi = document.createElement("i"); bar.appendChild(bi); box.appendChild(bar);
@@ -368,6 +376,9 @@ export function buildGeneralPane(box, presetUrl, onResolved) {
       if (!url) { hint("请填写漫画地址"); return; }
       go.disabled = true; go.textContent = "解析中…";
       st.style.display = "block"; st.textContent = "正在解析地址…";
+      if (rc && rc.checked && DISK.clearSiteCache) {
+        try { var cr = await DISK.clearSiteCache(url); st.textContent = "已清掉旧缓存，重新获取…" + (cr && cr.removed ? ("（" + cr.removed + " 项）") : ""); } catch (e) {}
+      }
       var r = await DISK.dlResolve(url);
       if (!r || !r.ok) {
         st.textContent = "解析失败：" + ((r && r.msg) || "未知错误");
@@ -708,7 +719,7 @@ export function showPagePreview(S2, r, later, ui, ni, fi, ti, mc, cancelBtn, goB
   foot2.appendChild(backBtn); foot2.appendChild(startBtn);
   box.appendChild(foot2);
   backBtn.onclick = function () { closeModal(); };
-  startBtn.onclick = function () {
+  startBtn.onclick = async function () {
     var picked = [];
     for (var i = 0; i < pages.length; i++) if (checks[i].checked) picked.push(pages[i].n);
     if (!picked.length) { hint("先勾选至少一页（没勾的不会下载）"); return; }
@@ -727,7 +738,20 @@ export function showPagePreview(S2, r, later, ui, ni, fi, ti, mc, cancelBtn, goB
     [ui, ni, fi, ti].forEach(function (x) { x.disabled = true; }); mc.disabled = true;
     var saveName = ni.value.trim() || r.title || "未命名";
     if (DISK.previewKeep) { try { DISK.previewKeep([r.url]); } catch (e) {} }
-    DISK.dlStart({ url: r.url, name: saveName, pages: picked.join(",") }).then(function (res) {
+    var isAllPv = String((r.pagePreview && r.pagePreview.chapterId) || "") === "ALL";
+    var useMerge = !!mc.checked;
+    var rcEl = document.getElementById("dl-refresh");
+    if (rcEl && rcEl.checked && DISK.clearSiteCache) { try { await DISK.clearSiteCache(r.url); } catch (e) {} }
+    var opts = { url: r.url, name: saveName };
+    if (isAllPv && !useMerge) {
+      // 没勾「合并到一个文件夹」: 按话逐篇下。这 832 页是合并后的序号, 落到单篇上会错位, 所以忽略页勾选
+      hint("未勾「合并到一个文件夹」：按话逐篇下载全部图片（页勾选只在合并时生效）");
+    } else {
+      opts.pages = picked.join(",");
+      if (isAllPv) { opts.chapterId = "ALL"; opts.merge = true; }
+      else { opts.merge = useMerge; }
+    }
+    DISK.dlStart(opts).then(function (res) {
       if (!res || !res.ok) {
         if (!S2.running) return;
         dlLog(S2, "启动失败: " + ((res && res.msg) || "未知错误"), "er");

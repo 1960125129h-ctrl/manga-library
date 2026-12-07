@@ -60,6 +60,7 @@ if (url) {
   if (uq > 0 && !keepQuery) url = u0.slice(0, uq).replace(/\/+$/, '/');
 }
 const PROBE = argv.includes('--probe');   // 只解析不出下载: 给 App 的「通用链接」页签用
+process.env.FETCH_PROBE = PROBE ? '1' : '0';   // 适配器靠它决定「快速采样」还是「滚到底」；必须早于 resolve()
 // --pick-details: 给一批 pixiv ID, 逐个查标题+缩略图, 逐行输出(在 adapter 检查之前)
 if (argv.includes('--pick-details')) {
   const ids = (arg('ids') || '').split(',').filter(Boolean);
@@ -122,6 +123,7 @@ const { pick } = await import('./index.mjs');
 async function buildPagePreview(adapter, u) {
   try {
     let pages = [];
+    let firstCh = null;   // 预览取的是第一章, 下载时要按它限章节, 否则 --pages 会作用到每一话
     if (typeof adapter.pageList === 'function') {
       // nhentai 的 pageList 收 gallery id; e-hentai 的 pageList 收整个画廊 URL —— 两个都喂, 各自取自己认的
       const gid = (String(u).match(/\/g\/(\d+)/) || [])[1] || String(u).trim();
@@ -129,7 +131,8 @@ async function buildPagePreview(adapter, u) {
     } else {
       const chs = await adapter.chapters(u);
       if (!chs.length) return null;
-      const imgs = await adapter.images(chs[0]);
+      firstCh = chs[0];
+      const imgs = await adapter.images(firstCh);
       pages = imgs.map(function (im, i) {
         const o = (typeof im === 'string') ? { url: im, headers: {} } : im;
         return { n: i + 1, url: o.url, headers: o.headers || {} };
@@ -139,7 +142,8 @@ async function buildPagePreview(adapter, u) {
     return {
       pageUrl: u,   // 原页面地址: 预览图要按它推 Referer(防盗链)
       book: arg('dir') || '',
-      chapterId: '',
+      chapterId: firstCh ? String(firstCh.id || '') : '',
+      chapterIndex: firstCh ? 1 : '',
       pages: pages.map(function (p) {
         // 只带前端要用的字段: 不带 headers/Cookie(预览图由 App 主进程代理拉, 前端不需要凭据)
         const o = { n: p.n, url: p.url, thumb: p.thumb || '' };
@@ -638,7 +642,7 @@ function writeLibraryEntries(entries) {
     fs.copyFileSync(libFile, path.join(LIB, '_backup', 'library.json.bak'));
   } catch (eb) { say('备份 library.json 失败(忽略): ' + eb.message); }
   const plat = '漫画站';
-  const BIG = { pixiv: 'pixiv', x: 'X', twitter: 'X', douyin: '抖音', weibo: '微博' };
+  const BIG = { pixiv: 'pixiv', x: 'X', twitter: 'X', douyin: '抖音', weibo: '微博', xhs: '小红书' };
   for (const en of entries) {
     const p = BIG[adapter.id] || (adapter.id === 'ehentai' ? 'E-Hentai' : plat);
     const key = CAT + '/' + en.book;
@@ -803,6 +807,7 @@ if (PAGESEL) String(PAGESEL).split(',').forEach((p) => {
   else if (/^\d+$/.test(r)) pageSet.add(+r);
 });
 // --chapters "1,3,5-8": 前端勾选的话序号(1-based), 任意子集; 不传=全部
+const CHID = arg('chapter-id');   // 按章节 id 锁定(「全部」这类 index=0 的章节靠它, 否则会被 from=1 排掉)
 const CHSEL = arg('chapters');
 const chSet = new Set();
 if (CHSEL) String(CHSEL).split(',').forEach((p) => {
@@ -911,7 +916,10 @@ function existingPages(dir, nums) {
   return out;
 }
 for (const it of plan) {
-  if (it.c.index < from || it.c.index > to) continue;
+  if (CHID) { if (String(it.c.id) !== CHID) continue; }   // 指定了章节 id: 只处理这一话
+  else if (it.c.index < from || it.c.index > to) continue;
+  // 章节勾选要先缩范围: 否则同时传 --pages 时, 下面的页级分支会把每一话都收进来
+  if (!CHID && chSet.size && !chSet.has(it.c.index)) continue;
   // 【修复】plan 里的目录名是按 maxSeq+1 新编的，但 .fetch-meta.json 里记着这本上次用的名字。
   // 不认那个名字的后果：每跑一次就多出一个「02 全本」「03 全本」，图散在好几个目录里，
   // 而且 hasDir 判定全部落空 —— 等于每次都在"新"章节上重下。
@@ -925,6 +933,9 @@ for (const it of plan) {
     }
   }
   if (pageSet.size) {   // 页级勾选: 给已下过的章节"补页/覆盖这几页"
+    // 没有 chapter-id 时（老面板 / 字段没传下来）只认预览的第一话。
+    // 以前这里对每一话都 set pageTargets, 用户勾「全部」的第 1~N 页, 结果每篇都下第 1~N 张。
+    if (!CHID && plan.length && it !== plan[0]) continue;
     // 【严重 bug 修复】原来这里直接 rmSync 整个目录，注释写的是"勾选的页重下、没勾的不管"，
     // 实际却是先删光整章再只下勾选的那几页 —— 补 3 页能把 40 多张已下好的图全删掉（踩过）。
     // 现在不删目录：由 worker 里的断点续传跳过已存在的，勾选页想覆盖就加 --force。
@@ -1005,6 +1016,7 @@ for (const it of todo) {
       urls = all.filter(function (o) { return !have.has(o.pageNum); });
       say('  按页勾选: ' + all.length + ' / ' + before2 + ' 页 (' + Array.from(want).sort(function (a2, b2) { return a2 - b2; }).join(',') + ')' + (have.size ? '，磁盘已有 ' + have.size + ' 页，跳过' : ''));
       if (!all.length) { say('  ' + it.label + ' 勾选的页都不存在'); say('@@CHERR@@' + JSON.stringify({ index: it.c.index, label: it.label, message: '勾选的页号超出范围' })); continue; }
+      if (before2 < (pageTargets.get(it) || pageSet).size) { var mw = Math.max.apply(null, Array.from(pageTargets.get(it) || pageSet)); say('  !! 本章只有 ' + before2 + ' 页，但你勾到了第 ' + mw + ' 页 —— 说明勾选的是另一章的页号，请重新解析后再勾'); }
       if (!urls.length) {   // 勾的页都已经在磁盘上: 不算失败, 直接跳过(重跑同一次勾选时就会走到这里)
         say('  勾选的页都已存在，跳过');
         for (const o of all) { try { gotBytes += fs.statSync(path.join(dir, String(o.pageNum).padStart(5, '0') + (String(o.url).match(/\.(webp|jpg|jpeg|png|gif)$/i) || ['.webp'])[0])).size; } catch (e3) {} }
@@ -1056,7 +1068,7 @@ try {
   } catch (e) { say('写 .fetch-meta.json 失败: ' + e.message); }
   if (!booksUsed.length) say('这一轮没有任何图片入库, 不建目录也不写 library.json。');
   // 平台归类: 大平台单独算, 其它漫画站统一「漫画站」
-  const BIG = { pixiv: 'pixiv', x: 'X', twitter: 'X', douyin: '抖音', weibo: '微博' };
+  const BIG = { pixiv: 'pixiv', x: 'X', twitter: 'X', douyin: '抖音', weibo: '微博', xhs: '小红书' };
   const plat = BIG[adapter.id] || (adapter.id === 'ehentai' ? 'E-Hentai' : '漫画站');
   for (const b of booksUsed) {          // 按组分书时, 每个分书都要有自己的条目
     const key = CAT + '/' + b;

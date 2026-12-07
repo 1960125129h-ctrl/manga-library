@@ -1123,6 +1123,8 @@ try {
   META.comics = META_COMICS;
   if (!Array.isArray(META.categories)) META.categories = [];
   for (const c of ['漫画', '18+']) if (META.categories.indexOf(c) < 0) META.categories.push(c);
+  // 书身上挂的分类(平台名等)也要出现在库级分类表里, 否则顶栏那一行看不到它
+  for (const cc of comics) for (const cat of (cc.categories || [])) if (META.categories.indexOf(cat) < 0) META.categories.push(cat);
   fs.writeFileSync(path.join(LIB, 'library.json'), JSON.stringify(META, null, 2), 'utf8');
 } catch (e) { console.log('写 library.json 失败: ' + e.message); }
 

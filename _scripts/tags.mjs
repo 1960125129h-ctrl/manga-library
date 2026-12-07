@@ -1143,7 +1143,7 @@ export const H_SITE_RE = /(18comic|jmcomic|e-hentai|exhentai|nhentai|hitomi|asmh
 // 正经漫画站白名单: 只有这些站的书才有资格进「漫画」分类(其它一律不进)
 export const MANGA_SITE_RE = /(zaimanhua|xmanhua|manhuagui|dm5|1kkk|copymanga)/i;
 // 已知的非H来源: 正经漫画站 + 大平台(pixiv/X/微博/抖音) + 外部引用目录
-export const SFW_SITE_RE = new RegExp(MANGA_SITE_RE.source + '|pixiv|twitter|(^|[^a-z])x\\.com|weibo|douyin|iesdouyin|external', 'i');
+export const SFW_SITE_RE = new RegExp(MANGA_SITE_RE.source + '|pixiv|twitter|(^|[^a-z])x\\.com|weibo|douyin|iesdouyin|xiaohongshu|xhslink|(^|[^a-z])xhs([^a-z]|$)|external', 'i');
 /* pixiv 是混合平台: 不能一律当非18+。标题/标签/简介里出现 R-18 关键词才判 18+(2026-10-22 加) */
 export const PIXIV_R18_RE = /(^|[^a-z])(r-?18|18\+|nsfw|adult|ero|エロ|成人向け|成人指定|porn|hentai|no mosaic|無修正|无修正|decensored)([^a-z]|$)/i;
 export const FULL_AGE_RE = new RegExp([

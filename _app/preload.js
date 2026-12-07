@@ -109,6 +109,7 @@ contextBridge.exposeInMainWorld('mangaLib', {
     openUrlInBrowser: (url) => ipcRenderer.invoke('browser:openUrl', url),   // 优先用带调试端口的浏览器
   dlResolve: (url) => ipcRenderer.invoke('dl:resolve', url),
   dlStart: (opts) => ipcRenderer.invoke('dl:start', opts),
+  clearSiteCache: (url) => ipcRenderer.invoke('site:clear-cache', url),   // 「重新获取」: 删掉这个站的抓取缓存
   dlCancel: () => ipcRenderer.invoke('dl:cancel'),
   onMoreWorks: (cb) => { ipcRenderer.removeAllListeners('dl:more-works'); ipcRenderer.on('dl:more-works', (e, d) => cb(d)); },
   onResolveLog: (cb) => { ipcRenderer.removeAllListeners('dl:resolve-log'); ipcRenderer.on('dl:resolve-log', (e, d) => cb(d)); },

@@ -14,7 +14,8 @@ export const SITES = [
   { g: '大平台（图包）', list: [
     { n: 'X (twitter)', u: 'https://x.com/', note: '主页/媒体页 = 一个人的图包，单条推文也并进这个人的图包；图片取 ?name=orig 原图；枚举要用调试浏览器且已登录 X', done: true },
     { n: '微博 weibo', u: 'https://weibo.com/', note: '一个人 = 一个图包；桌面版接口 + cookie，纯 HTTP，不用浏览器；动图原样存 GIF', done: true },
-    { n: '抖音 douyin', u: 'https://www.douyin.com/', note: '只收图文作品（视频不下），动图用 ffmpeg 转 GIF；枚举要走调试浏览器', done: true }
+    { n: '抖音 douyin', u: 'https://www.douyin.com/', note: '只收图文作品（视频不下），动图用 ffmpeg 转 GIF；枚举要走调试浏览器', done: true },
+    { n: '小红书 xiaohongshu', u: 'https://www.xiaohongshu.com/', note: '一个人 = 一个图包，只收图文笔记（视频笔记不下）；用户主页 / 单篇笔记 / 收藏与喜欢页都认；枚举要走调试浏览器且已登录小红书', done: true }
   ] },
   { g: '同人 / 其它', list: [
     { n: '禁漫天堂 18comic', u: 'https://18comic.vip/', alt: '镜像轮换：18comic.org / 18comic.club / 18comic.one / jmcomic1.me（换域名也认 JM 编号）', note: '中文 R-18 同人志为主；打开时若出现 Cloudflare「Just a moment」稍等一下会自动过。整本下载走「下载漫画 → 禁漫天堂」页签（图片直取，不用浏览器）', done: true },

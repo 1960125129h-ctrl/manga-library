@@ -229,6 +229,7 @@ loadPrefs().then(function () {
     [/pixiv/i, "pixiv"],
     [/^x$|^twitter$|twitter|t\.co|(^|[^a-z])x\.com/i, "X"],
     [/douyin|iesdouyin/i, "抖音"],
+    [/xiaohongshu|xhslink|(^|[^a-z])xhs([^a-z]|$)/i, "小红书"],
     [/weibo/i, "微博"]
   ];
   // 漫画站细分: 按 source.site 子串匹配, 每个站独立成组(不再合并成"漫画站")

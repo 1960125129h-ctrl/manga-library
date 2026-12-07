@@ -6,9 +6,10 @@ import * as pixiv from './pixiv.mjs';
 import * as nhentai from './nhentai.mjs';
 import * as x from './x.mjs';
 import * as douyin from './douyin.mjs';
+import * as xhs from './xhs.mjs';
 import * as weibo from './weibo.mjs';
 import * as ehentai from './ehentai.mjs';
-export const ADAPTERS = [xmanhua, zaimanhua, komiic, pixiv, nhentai, x, douyin, weibo, ehentai];
+export const ADAPTERS = [xmanhua, zaimanhua, komiic, pixiv, nhentai, x, douyin, xhs, weibo, ehentai];
 export { pixiv };
 export function pick(url) {
   const u = String(url || '');

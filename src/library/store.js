@@ -131,7 +131,7 @@ export function platformOf(dir) {
   var host = s.replace(/^[a-z]+:\/\//i, "").split("/")[0].split(":")[0].replace(/^www\./i, "");
   return host ? capFirst(host) : "未标注";
 }
-export function isBigPlat(dir) { var p = platformOf(dir); return p === "X" || p === "微博" || p === "pixiv"; }   // 抖音已按发布时间正序排, 默认从第一页看起, 不进倒序名单
+export function isBigPlat(dir) { var p = platformOf(dir); return p === "X" || p === "微博" || p === "pixiv" || p === "小红书"; }   // 抖音已按发布时间正序排, 默认从第一页看起, 不进倒序名单
 export function unitQ(dir) { return isBigPlat(dir) ? "篇" : "话"; }
 export function unitP(dir) { return isBigPlat(dir) ? "张" : "页"; }
 export function manifestOf(dir) {   // 从 manifest 里取这本书(带 ai/work/char 字段)

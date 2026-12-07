@@ -299,7 +299,7 @@ export function renderShelfNow() {
       hd.appendChild(nm); hd.appendChild(ct); sec.appendChild(hd);
       var wrap = document.createElement("div"); wrap.className = "agrid" + (SET.cardH ? " h" : "");
       // 大平台(X/抖音/微博/pixiv): 组里的"书"其实是一个个人的图包 -> 聚合成作者卡片(仅纯按平台分组时)
-      if (dims.length === 1 && GROUP_MODE === "plat" && (gname === "X" || gname === "抖音" || gname === "微博" || gname === "pixiv")) {
+      if (dims.length === 1 && GROUP_MODE === "plat" && (gname === "X" || gname === "抖音" || gname === "微博" || gname === "小红书" || gname === "pixiv")) {
         var amap = {}, akeys = [];
         for (var ai = 0; ai < gmap[gname].length; ai++) {
           var bc = gmap[gname][ai], be = entryOf(bc.dir);
