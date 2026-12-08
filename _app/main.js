@@ -606,6 +606,19 @@ app.whenReady().then(async () => {
   // 代理: 配置优先(默认仍是 127.0.0.1:7890, 设 off 走直连); 子进程靠继承的 MANGA_PROXY 读取
   process.env.MANGA_PROXY = proxyUrl() || 'off';
   logLine('启动', '[环境] node=' + NODE_BIN + ' proxy=' + process.env.MANGA_PROXY + ' lib=' + LIB);
+  // 配置里的端口如果根本没人在监听, 就按常见端口(7891/7897/1080...)探一遍, 再退系统代理:
+  // 用户端最常见的故障就在这里 —— 默认猜 7890, 实际装的是 7897(Clash Verge)或者根本没开代理,
+  // 结果每个 fetch 都 ECONNREFUSED, 日志只有一句 fetch failed, 下载直接退出码 1。
+  // 不阻塞启动: 探完把结果写回 process.env, 之后启动的子进程读到的就是修正后的值。
+  try {
+    import(pathToFileURL(path.join(LIB, '_scripts', 'lib', 'proxy.mjs')).href)
+      .then(function (m) { return m.resolveProxy({ prefer: proxyUrl(), log: function (s) { logLine('代理', s); } }); })
+      .then(function (r) {
+        process.env.MANGA_PROXY = r.url || 'off';
+        logLine('启动', '[代理] 实际使用 ' + (r.url || '直连') + '（来源 ' + r.source + '）');
+      })
+      .catch(function (e) { logLine('代理', '探测失败(不影响下载): ' + ((e && e.message) || e)); });
+  } catch (e) {}
 
   // pixiv 图片(i.pximg.net)需要 Referer 头才能访问, 自动给这类请求加上
   try {
@@ -1257,10 +1270,16 @@ ipcMain.handle('dl:start', async (e, opts) => {
   dlActive = true; pendingReload = false;   // jmRunning 归源站更新/jm 任务独立使用, 双路并行各自管自己的静默标记
   logLine('下载', '[开始] ' + url + ' -> ' + safe(dirName) + (args.indexOf('--from') >= 0 ? ' [' + args.slice(args.indexOf('--from')).join(' ') + ']' : ''));
   dlProc = spawn(NODE_BIN, args, { cwd: LIB, env: { ...process.env } });
-  let buf = '', doneInfo = null, lastProgSent = 0, childRebuilt = false;
+  let buf = '', doneInfo = null, lastProgSent = 0, childRebuilt = false, lastErrMsg = '';
   const SD = (ev) => sendDl(Object.assign({ src: 'dl' }, ev));   // 通用下载链路事件统一打 src:'dl'
   const handleLine = (line) => {
     const s = String(line);
+    // 脚本自报的失败原因(取章节失败/运行中断): 退出码非 0 时拼进错误提示,
+    // 否则界面上只剩一句「下载脚本退出码 1」, 用户根本不知道是代理没开还是站点挂了。
+    if (s.indexOf('@@RESULT@@') >= 0) {
+      try { const jr = JSON.parse(s.slice(s.indexOf('@@RESULT@@') + 10)); if (jr && jr.ok === false && jr.msg) lastErrMsg = String(jr.msg); } catch (e2) {}
+      return;
+    }
     if (s.indexOf('@@START@@') >= 0) {
       try { const j = JSON.parse(s.slice(s.indexOf('@@START@@') + 9)); SD({ type: 'start', total: j.total, out: j.out }); } catch (e2) {}
       return;
@@ -1334,7 +1353,7 @@ ipcMain.handle('dl:start', async (e, opts) => {
       }
       SD({ type: 'done', incremental: !!childRebuilt, summary: { chapters: (doneInfo && doneInfo.chapters) || 0, images: (doneInfo && doneInfo.images) || 0, bytes: (doneInfo && doneInfo.bytes) || 0 }, incremental: incOk });
     } else {
-      SD({ type: 'error', message: '下载脚本退出码 ' + code });
+      SD({ type: 'error', message: '下载脚本退出码 ' + code + (lastErrMsg ? '：' + lastErrMsg : '（详情见上方日志）') });
     }
     // 吞掉收尾异步重建对 书库.html 的写事件(短暂静默), 不主动 reload
     watchMuteUntil = Date.now() + 3000;
@@ -1376,9 +1395,13 @@ ipcMain.handle('dl:startBatch', async (e, req) => {
       const res = await new Promise((resolve) => {
         const child = spawn(NODE_BIN, args, { cwd: LIB, env: { ...process.env } });
         dlBatchProc = child;
-        let buf = '', lastProgSent = 0, lastStage = '', doneInfo = null, childRebuilt = false;
+        let buf = '', lastProgSent = 0, lastStage = '', doneInfo = null, childRebuilt = false, lastErrMsg = '';
         const handleLine = (line) => {
           const s = String(line);
+          if (s.indexOf('@@RESULT@@') >= 0) {   // 脚本自报的失败原因(取章节失败/运行中断), 收尾时拼进提示
+            try { const kr = JSON.parse(s.slice(s.indexOf('@@RESULT@@') + 10)); if (kr && kr.ok === false && kr.msg) lastErrMsg = String(kr.msg); } catch (e2) {}
+            return;
+          }
           if (s.indexOf('@@START@@') >= 0) { try { const k = JSON.parse(s.slice(9)); SD({ type: 'start', total: k.total, out: k.out, work: i }); } catch (e2) {} return; }
           if (s.indexOf('@@CH@@') >= 0) { try { const k = JSON.parse(s.slice(6)); SD({ type: 'chapter-start', index: k.index - 1, label: k.label, work: i }); } catch (e2) {} return; }
           if (s.indexOf('@@CHDONE@@') >= 0) { try { const k = JSON.parse(s.slice(10)); SD({ type: 'chapter-done', index: k.index - 1, label: k.label, got: k.got, expected: k.expected, bytes: k.bytes, failed: k.failed || 0, cbz: false, work: i }); } catch (e2) {} return; }
@@ -1409,7 +1432,7 @@ ipcMain.handle('dl:startBatch', async (e, req) => {
         child.on('exit', (code) => {
           if (buf.trim()) handleLine(buf);
           buf = '';
-          resolve({ code: code, info: doneInfo, rebuilt: childRebuilt });
+          resolve({ code: code, info: doneInfo, rebuilt: childRebuilt, err: lastErrMsg });
         });
       });
       dlBatchProc = null;
@@ -1417,8 +1440,8 @@ ipcMain.handle('dl:startBatch', async (e, req) => {
       totalImgs += info.images || 0;
       totalBytes += info.bytes || 0;
       if (res.code === 0) okN++; else failN++;
-      logLine('下载', '[' + (i + 1) + '/' + jobs.length + '] ' + (res.code === 0 ? '完成' : '失败(退出码 ' + res.code + ')') + ' ' + name);
-      SD({ type: 'work-done', index: i, total: jobs.length, title: name, ok: res.code === 0, images: info.images || 0, bytes: info.bytes || 0, rebuilt: !!res.rebuilt });
+      logLine('下载', '[' + (i + 1) + '/' + jobs.length + '] ' + (res.code === 0 ? '完成' : '失败(退出码 ' + res.code + ')' + (res.err ? '：' + res.err : '')) + ' ' + name);
+      SD({ type: 'work-done', index: i, total: jobs.length, title: name, ok: res.code === 0, images: info.images || 0, bytes: info.bytes || 0, rebuilt: !!res.rebuilt, msg: res.err || '' });
       anyRebuilt = anyRebuilt || !!res.rebuilt;
     }
     if (sharedBook) {

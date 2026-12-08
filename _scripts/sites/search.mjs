@@ -2,9 +2,106 @@
 // 输出 @@RESULT@@{...}: 按"同一个作品"聚合, 每组列出各站结果; 顺带标记是否已在库中
 import path from 'node:path';
 import fs from 'node:fs';
+import net from 'node:net';
+import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadTables, matchWT, loadAliasCache } from '../tags.mjs';
 import { ADAPTERS } from './index.mjs';
+// 网络错误说人话: fetch 只给 "fetch failed", 真正原因(ECONNREFUSED 127.0.0.1:7890)藏在 err.cause 里。
+// 内联而不是 import lib/proxy.mjs: 本文件属于 sites/(可热更), 依赖 lib/ 会在热更后 ERR_MODULE_NOT_FOUND。
+function netErr(e) {
+  if (!e) return '未知错误';
+  let s = String((e && e.message) || e);
+  const c = e && e.cause;
+  const code = String((c && c.code) || '');
+  if (c) {
+    const addr = String(c.address || c.hostname || ''), port = String(c.port || '');
+    const where = addr && port ? addr + ':' + port : addr;
+    const detail = [code, where].filter(Boolean).join(' ');
+    if (detail && s.indexOf(code || where) < 0) s += '（' + detail + '）';
+  }
+  if (/ECONNREFUSED/i.test(s + ' ' + code)) s += ' — 代理端口没服务在监听，检查「设置 → 代理」';
+  else if (/ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|UND_ERR_CONNECT_TIMEOUT/i.test(s + ' ' + code)) s += ' — 连不上该站，可能需要在「设置 → 代理」配好代理';
+  else if (!c && /fetch failed/i.test(s)) s += ' — 连不上该站，检查代理设置';
+  return s;
+}
+const SELF = fileURLToPath(import.meta.url);
+/* 代理重建: 跨站搜索里 Pixiv / nhentai / E-Hentai 都在墙外, 必须走代理;
+   而 Node 的 NODE_USE_ENV_PROXY 只在进程启动时读一次, 所以这里像 fetch-book 那样重启自己一次。
+   之前没有这段: 主进程只传了 MANGA_PROXY, 没传 HTTP(S)_PROXY / NODE_USE_ENV_PROXY,
+   结果是墙外三个站全部直连, 8 秒竞速一过就报「超时」—— 看起来像站点慢, 其实是根本没走代理。
+   内联而非 import ../lib/proxy.mjs: 本文件在 sites/(可热更), 依赖 lib/ 会在热更后 ERR_MODULE_NOT_FOUND。 */
+const PROXY_PORTS = [7890, 7891, 7897, 7892, 1080, 10808, 20171, 33210, 8889, 6152];
+const isDirectPx = (raw) => { const s = String(raw == null ? '' : raw).trim().toLowerCase(); return !s || s === 'off' || s === 'none' || s === 'direct'; };
+const normPx = (raw) => { const s = String(raw == null ? '' : raw).trim(); if (!s) return ''; return /^[a-z0-9+.\-]+:\/\//i.test(s) ? s : 'http://' + s; };
+const loopbackPx = (h) => /^(127\.\d+\.\d+\.\d+|localhost|::1|0\.0\.0\.0)$/i.test(String(h || ''));
+function portAlive(host, port, ms) {
+  return new Promise((res) => {
+    let s = null;
+    const done = (v) => { try { if (s) s.destroy(); } catch (e) {} res(v); };
+    try { s = net.connect({ host: host, port: Number(port) }); } catch (e) { return res(false); }
+    s.setTimeout(ms || 900, () => done(false));
+    s.once('connect', () => done(true));
+    s.once('error', () => done(false));
+  });
+}
+function pxParts(u0) {
+  try {
+    const u = new URL(normPx(u0));
+    const p = String(u.protocol || '').toLowerCase();
+    return { host: u.hostname || '127.0.0.1', port: Number(u.port) || (p === 'https:' ? 443 : (/^socks/.test(p) ? 1080 : 80)) };
+  } catch (e) { return null; }
+}
+function sysProxy() {
+  if (process.platform !== 'win32') return '';
+  try {
+    const out = execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', 'ProxyServer'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+    const m = String(out || '').match(/ProxyServer\s+REG_SZ\s+(.+)/i);
+    if (!m) return '';
+    let v = m[1].trim();
+    if (v.indexOf('=') >= 0) { const map = {}; v.split(';').forEach((kv) => { const i = kv.indexOf('='); if (i > 0) map[kv.slice(0, i).trim().toLowerCase()] = kv.slice(i + 1).trim(); }); v = map.https || map.http || ''; }
+    return v ? normPx(v) : '';
+  } catch (e) { return ''; }
+}
+async function pickProxy(preferRaw, log) {
+  const note = typeof log === 'function' ? log : () => {};
+  const wantDirect = isDirectPx(preferRaw);
+  const prefer = wantDirect ? '' : normPx(preferRaw);
+  if (prefer) {
+    const p0 = pxParts(prefer);
+    if (p0 && await portAlive(p0.host, p0.port, 900)) return prefer;
+    note('[代理] 配置的 ' + prefer + ' 连不上（本机该端口没有服务在监听）');
+  } else if (wantDirect) return '';
+  const pp = prefer ? pxParts(prefer) : { host: '127.0.0.1', port: 0 };
+  const host = (pp && loopbackPx(pp.host)) ? pp.host : '127.0.0.1';
+  if (!pp || loopbackPx(pp.host)) {
+    for (const port of PROXY_PORTS) {
+      if (pp && Number(pp.port) === Number(port)) continue;
+      if (!(await portAlive(host, port, 500))) continue;
+      note('[代理] 自动选中 http://' + host + ':' + port);
+      return 'http://' + host + ':' + port;
+    }
+  }
+  const sy = sysProxy();
+  if (sy && (!prefer || normPx(sy) !== prefer)) {
+    const sp = pxParts(sy);
+    if (sp && await portAlive(sp.host, sp.port, 900)) { note('[代理] 改用系统代理 ' + sy); return sy; }
+  }
+  note('[代理] 没找到可用代理，本次走直连（墙外站点会失败）');
+  return '';
+}
+
+if (process.env.JM_PROXY_READY !== '1') {
+  const rawPx = Object.prototype.hasOwnProperty.call(process.env, 'MANGA_PROXY') ? String(process.env.MANGA_PROXY || '') : 'http://127.0.0.1:7890';
+  const px = await pickProxy(rawPx, (s) => console.log(s));
+  console.log('[代理] 本次使用 ' + (px || '直连'));
+  const env2 = { ...process.env, NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost', JM_PROXY_READY: '1' };
+  if (px) { env2.HTTP_PROXY = px; env2.HTTPS_PROXY = px; env2.NODE_USE_ENV_PROXY = '1'; env2.MANGA_PROXY = px; }
+  else { delete env2.HTTP_PROXY; delete env2.HTTPS_PROXY; delete env2.NODE_USE_ENV_PROXY; env2.MANGA_PROXY = 'off'; }
+  const r0 = spawnSync(process.execPath, [SELF, ...process.argv.slice(2)], { stdio: 'inherit', env: env2 });
+  process.exit(r0.status || 0);
+}
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
 const arg = (k, d) => { const i = argv.indexOf('--' + k); return i >= 0 && argv[i + 1] ? argv[i + 1] : (d || ''); };
@@ -58,7 +155,7 @@ await Promise.all(sites.map(async (a) => {
         if (rel >= 0.2 || t.indexOf(KEY) >= 0) items.push(Object.assign({ site: a.id, label: a.label, kw: kw, rel: Math.round(rel * 100) / 100 }, it));   // 站点的搜索很糊, 本地按相关度筛一道
       }
       if (r && r.length) break;   // 这个关键词有结果就不用再试别名
-    } catch (e) { errors.push(a.label + '(「' + kw + '」): ' + String(e.message).slice(0, 60)); }
+    } catch (e) { errors.push(a.label + '(「' + kw + '」): ' + netErr(e).slice(0, 120)); }
   }
 }));
 

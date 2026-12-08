@@ -34,7 +34,11 @@ export async function ajax(path, tries) {
         headers: Object.assign({ 'User-Agent': UA, 'Referer': 'https://www.pixiv.net/', 'Accept': 'application/json' }, cookieHeader('pixiv.net'))
       });
     } catch (e) {
-      if (i === n - 1) throw new Error('pixiv 网络失败: ' + String(e.message));
+      if (i === n - 1) {   // 保留 cause: 真正原因(ECONNREFUSED 127.0.0.1:7890)藏在这里, 丢了日志就只剩 'fetch failed'
+      const er = new Error('pixiv 网络失败: ' + String(e.message));
+      er.cause = (e && e.cause) || null;
+      throw er;
+    }
       await sleep(1500 * (i + 1));
       continue;
     }

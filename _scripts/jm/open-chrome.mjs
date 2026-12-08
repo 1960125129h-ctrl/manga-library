@@ -1,17 +1,16 @@
 
 import { spawn } from 'node:child_process';
-import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanProfileCache } from './profile-cache.mjs';
 import { requireBrowser } from '../lib/browser.mjs';
+import { resolveProxy } from '../lib/proxy.mjs';
 
 // 不再写死安装位置: 装在 %LOCALAPPDATA% / D 盘 / 32 位 都能找到; 找不到就明确报错退出
 const CHROME = requireBrowser('chrome', '调试浏览器(禁漫/推特/抖音枚举)');
 // 代理: 主进程传 MANGA_PROXY 下来; 独立跑时沿用旧的 7890
 const rawPx = Object.prototype.hasOwnProperty.call(process.env, 'MANGA_PROXY') ? String(process.env.MANGA_PROXY || '') : 'http://127.0.0.1:7890';
-const PX_URL = (!rawPx || rawPx === 'off' || rawPx === 'none' || rawPx === 'direct') ? '' : (/^https?:\/\//i.test(rawPx) ? rawPx : 'http://' + rawPx);
 const WORK = path.dirname(fileURLToPath(import.meta.url));
 const LIB = path.resolve(WORK, '..', '..');
 const CACHE = path.join(LIB, '_cache');   // 登录态与临时产物统一放项目根的 _cache/(不再散在 _scripts/jm 里)
@@ -29,23 +28,10 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const quit = async (code) => { await sleep(400); process.exit(code); };
 fs.mkdirSync(PROFILE, { recursive: true });
 
-/* 代理探活：只有真能连上才把 --proxy-server 交给浏览器。
-   反例(用户反馈 2026-12-07)：设置里留着默认 7890，但代理软件换了端口、或者用 TUN 模式不监听本地端口，
-   浏览器被强行指到 7890 之后连百度都打不开；而手动开的浏览器走系统代理 / TUN，一切正常。
-   连不上就不写这个参数，让浏览器跟随系统代理(与用户手动能开的路径一致)。 */
-async function proxyAlive(pxUrl) {
-  let u = null;
-  try { u = new URL(pxUrl); } catch (e) { return false; }
-  const host = u.hostname || '127.0.0.1';
-  const port = Number(u.port) || (u.protocol === 'https:' ? 443 : 80);
-  return await new Promise((resolve) => {
-    const s = net.connect({ host: host, port: port });
-    const done = (v) => { try { s.destroy(); } catch (e) {} resolve(v); };
-    s.setTimeout(900, () => done(false));
-    s.once('connect', () => done(true));
-    s.once('error', () => done(false));
-  });
-}
+/* 代理: 统一交给 lib/proxy.mjs 挑 —— 配置端口 → 常见端口(7891/7897/1080...) → 系统代理 → 直连。
+   反例(用户反馈 2026-12-07)：设置里留着默认 7890 而代理软件换了端口，浏览器被强行指到 7890，连百度都打不开。
+   但老逻辑只做「配的端口连不上就退系统代理」：用户装的是 7897、系统代理又没配时，浏览器照样上不了网，
+   X / 小红书 / 抖音 / 微博 / 再漫画(浏览器回退) 这些靠浏览器的站点全线瘫痪。现在多一层端口扫描。 */
 
 function logLaunch(obj) {
   // 远程诊断靠这个文件: 用户反馈"点开的浏览器打不开网页"时, 先看这次启动到底用了哪条代理
@@ -57,11 +43,9 @@ function logLaunch(obj) {
 }
 
 async function pickProxy() {
-  if (!PX_URL) { console.log('[代理] 直连(未配置代理)'); logLaunch({ proxy: 'direct', source: 'none' }); return ''; }
-  if (await proxyAlive(PX_URL)) { console.log('[代理] ' + PX_URL); logLaunch({ proxy: PX_URL, reachable: true }); return PX_URL; }
-  console.log('[代理] ' + PX_URL + ' 连不上(端口没监听/代理软件没开)，改用系统代理启动浏览器');
-  logLaunch({ proxy: PX_URL, reachable: false, fallback: 'system' });
-  return '';
+  const picked = await resolveProxy({ prefer: rawPx, log: function (s) { console.log(s); } });
+  logLaunch({ proxy: picked.url || 'system', source: picked.source });
+  return picked.url;
 }
 
 async function version() { try { const r = await fetch('http://127.0.0.1:' + PORT + '/json/version', { signal: AbortSignal.timeout(1500) }); return await r.json(); } catch { return null; } }

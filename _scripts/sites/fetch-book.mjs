@@ -1,22 +1,122 @@
 // 通用抓书: node fetch-book.mjs --url <来源链接> --dir <书名> [--from N] [--to M] [--author X] [--desc Y]
 import fs from 'node:fs';
 import https from 'node:https';
+import net from 'node:net';
 import path from 'node:path';
 import { spawnSync, spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { checkMeta, checkChapters, checkGalleries, checkImages } from './contract.mjs';
 const SELF = fileURLToPath(import.meta.url);
+
+/* ---------- 代理探测(自带实现, 不依赖本目录以外的文件) ----------
+   为什么不 import ../lib/proxy.mjs: 热更新只推 _scripts/sites/*.mjs, 不推 lib/。
+   这个文件一旦被热更到用户端、而那边没有 proxy.mjs, 所有下载会 ERR_MODULE_NOT_FOUND 全挂。
+   所以这段必须自足 —— 多写一份, 好过把用户端的下载热更炸掉。
+   起因(用户反馈): 默认硬编码 127.0.0.1:7890, 用户机器上代理装在 7897 或根本没开,
+   于是每个 fetch 都 ECONNREFUSED, 日志只剩一句 fetch failed, 下载以退出码 1 崩掉。 */
+const PROXY_PORTS = [7890, 7891, 7897, 7892, 1080, 10808, 20171, 33210, 8889, 6152];
+const isDirectPx = (raw) => { const s = String(raw == null ? '' : raw).trim().toLowerCase(); return !s || s === 'off' || s === 'none' || s === 'direct'; };
+const normPx = (raw) => { const s = String(raw == null ? '' : raw).trim(); if (!s) return ''; return /^[a-z0-9+.\-]+:\/\//i.test(s) ? s : 'http://' + s; };
+const loopbackPx = (h) => /^(127\.\d+\.\d+\.\d+|localhost|::1|0\.0\.0\.0)$/i.test(String(h || ''));
+function portAlive(host, port, ms) {
+  return new Promise((res) => {
+    let s = null;
+    const done = (v) => { try { if (s) s.destroy(); } catch (e) {} res(v); };
+    try { s = net.connect({ host: host, port: Number(port) }); } catch (e) { return res(false); }
+    s.setTimeout(ms || 900, () => done(false));
+    s.once('connect', () => done(true));
+    s.once('error', () => done(false));
+  });
+}
+function pxParts(u0) {
+  try {
+    const u = new URL(normPx(u0));
+    const p = String(u.protocol || '').toLowerCase();
+    return { host: u.hostname || '127.0.0.1', port: Number(u.port) || (p === 'https:' ? 443 : (/^socks/.test(p) ? 1080 : 80)) };
+  } catch (e) { return null; }
+}
+function sysProxy() {   // Windows 系统代理; PAC(自动配置脚本)拿不到端口, 不解析
+  if (process.platform !== 'win32') return '';
+  try {
+    const out = execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', 'ProxyServer'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+    const m = String(out || '').match(/ProxyServer\s+REG_SZ\s+(.+)/i);
+    if (!m) return '';
+    let v = m[1].trim();
+    if (v.indexOf('=') >= 0) { const map = {}; v.split(';').forEach((kv) => { const i = kv.indexOf('='); if (i > 0) map[kv.slice(0, i).trim().toLowerCase()] = kv.slice(i + 1).trim(); }); v = map.https || map.http || ''; }
+    return v ? normPx(v) : '';
+  } catch (e) { return ''; }
+}
+/* 挑一个真有人监听的代理; 返回空串=直连 */
+async function pickProxy(preferRaw, log) {
+  const note = typeof log === 'function' ? log : () => {};
+  const wantDirect = isDirectPx(preferRaw);
+  const prefer = wantDirect ? '' : normPx(preferRaw);
+  if (prefer) {
+    const pp0 = pxParts(prefer);
+    if (pp0 && await portAlive(pp0.host, pp0.port, 900)) return prefer;
+    note('[代理] 配置的 ' + prefer + ' 连不上（本机该端口没有服务在监听）');
+  } else if (wantDirect) return '';
+  const pp = prefer ? pxParts(prefer) : { host: '127.0.0.1', port: 0 };
+  const host = (pp && loopbackPx(pp.host)) ? pp.host : '127.0.0.1';
+  if (!pp || loopbackPx(pp.host)) {
+    for (const port of PROXY_PORTS) {
+      if (pp && Number(pp.port) === Number(port)) continue;
+      if (!(await portAlive(host, port, 500))) continue;
+      const u = 'http://' + host + ':' + port;
+      note('[代理] 自动选中 ' + u + '（' + (prefer ? '配置的端口没开' : '未配置代理') + '，按常见端口探测到）');
+      return u;
+    }
+  }
+  const sy = sysProxy();
+  if (sy && (!prefer || normPx(sy) !== prefer)) {
+    const sp = pxParts(sy);
+    if (sp && await portAlive(sp.host, sp.port, 900)) { note('[代理] 改用系统代理 ' + sy); return sy; }
+  }
+  note('[代理] 没找到可用代理，本次走直连（需要代理的站点会失败；可在「设置 → 代理」里填端口，例如 7897）');
+  return '';
+}
+/* 把 fetch 的 "fetch failed" 翻译成人话: 真正原因(ECONNREFUSED 127.0.0.1:7890)藏在 err.cause 里 */
+function errText(e) {
+  if (!e) return '未知错误';
+  let s = String((e && e.message) || e);
+  const c = e && e.cause;
+  const code = String((c && c.code) || '');
+  if (c) {
+    const addr = String(c.address || c.hostname || ''), port = String(c.port || '');
+    const where = addr && port ? addr + ':' + port : addr;
+    const detail = [code, where].filter(Boolean).join(' ');
+    if (detail && s.indexOf(code || where) < 0) s += '（' + detail + '）';
+  }
+  if (/ECONNREFUSED/i.test(s + ' ' + code)) s += ' — 代理端口没有服务在监听：请打开代理软件，或到「设置 → 代理」改成实际端口（比如 7897），或填 off 走直连';
+  else if (/ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|UND_ERR_CONNECT_TIMEOUT/i.test(s + ' ' + code)) s += ' — 网络连不上这个站点：可能需要在「设置 → 代理」里配好代理';
+  else if (!c && /fetch failed/i.test(s)) s += ' — 连不上这个站点（本机代理没就绪，或该站需要代理；可在「设置 → 代理」里检查）';
+  return s;
+}
 if (process.env.JM_PROXY_READY !== '1') {   // 保证代理环境在进程启动时就位(NODE_USE_ENV_PROXY 必须启动时存在)
-  // 代理地址由主进程通过 MANGA_PROXY 传下来(设置里可改); 独立跑 CLI 时没这个变量, 沿用旧的 7890
+  // 代理地址由主进程通过 MANGA_PROXY 传下来(设置里可改); 独立跑 CLI 时没这个变量, 拿旧的 7890 当默认猜测值。
+  // 但 7890 只是猜的: 用户机器上代理常装在 7897(Clash Verge)/7891(v2ray), 或者压根没开。
+  // 以前不看有没有人在监听就照发, 结果每个 fetch 都 ECONNREFUSED, 日志只剩一句 “fetch failed”,
+  // 整个下载进程以退出码 1 崩掉(用户反馈)。现在先探活再定: 配置端口 → 常见端口 → 系统代理 → 直连。
   const rawPx = Object.prototype.hasOwnProperty.call(process.env, 'MANGA_PROXY') ? String(process.env.MANGA_PROXY || '') : 'http://127.0.0.1:7890';
-  const direct = !rawPx || rawPx === 'off' || rawPx === 'none' || rawPx === 'direct';
-  const px = direct ? '' : (/^https?:\/\//i.test(rawPx) ? rawPx : 'http://' + rawPx);
+  const px = await pickProxy(rawPx, (s) => console.log(s));
+  console.log('[代理] 本次使用 ' + (px || '直连'));
   const env2 = { ...process.env, NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost', JM_PROXY_READY: '1' };
-  if (px) { env2.HTTP_PROXY = px; env2.HTTPS_PROXY = px; env2.NODE_USE_ENV_PROXY = '1'; }
-  else { delete env2.HTTP_PROXY; delete env2.HTTPS_PROXY; delete env2.NODE_USE_ENV_PROXY; }
+  if (px) { env2.HTTP_PROXY = px; env2.HTTPS_PROXY = px; env2.NODE_USE_ENV_PROXY = '1'; env2.MANGA_PROXY = px; }
+  else { delete env2.HTTP_PROXY; delete env2.HTTPS_PROXY; delete env2.NODE_USE_ENV_PROXY; env2.MANGA_PROXY = 'off'; }
   const r0 = spawnSync(process.execPath, [SELF, ...process.argv.slice(2)], { stdio: 'inherit', env: env2 });
   process.exit(r0.status || 0);
 }
+
+/* 兜底: 没被 catch 的异常不要以 Node 崩溃栈的形式甩给用户端(界面只认 @@RESULT@@ 和日志, 栈对他毫无用处)。
+   起因: 代理不通时 komiic 的 chapters() 抛 fetch failed, 没被接住 → triggerUncaughtException, 退出码 1。 */
+const bail = (e) => {
+  const msg = errText(e);
+  try { console.log('  出错中断: ' + msg); } catch (x) {}
+  try { console.log('@@RESULT@@' + JSON.stringify({ ok: false, msg: ('运行中断: ' + msg).slice(0, 300) })); } catch (x) {}
+  setTimeout(() => process.exit(1), 200);
+};
+process.on('uncaughtException', bail);
+process.on('unhandledRejection', bail);
 const LIB = path.resolve(SELF, '..', '..', '..');
 const CAT = '漫画';
 const argv = process.argv.slice(2);
@@ -155,7 +255,7 @@ async function buildPagePreview(adapter, u) {
       }),
     };
   } catch (e) {
-    return { error: String(e && e.message || e).slice(0, 160) };
+    return { error: errText(e).slice(0, 240) };
   }
 }
 if (!url && argv.includes("--tag-next")) url = arg("tag-next");   // 续取模式: 用 next 链接当 url, 好让适配器认出来
@@ -266,7 +366,7 @@ const skipResolve = false;
 // resolve 失败原来被 .catch(() => ({})) 静静吞掉，结果书名变成「未命名」、目录建错。
 // 现在把原因打出来，界面和日志都能看见。
 const meta = (isTagBatch || skipResolve) ? {} : checkMeta(
-  await adapter.resolve(url).catch((err) => { say('  [警告] 解析书名失败: ' + String((err && err.message) || err).slice(0, 120)); return {}; }),
+  await adapter.resolve(url).catch((err) => { say('  [警告] 解析书名失败: ' + errText(err).slice(0, 240)); return {}; }),
   adapter.id
 );
 if (!isTagBatch && !skipResolve && !(meta && meta.title)) say('  [警告] 没拿到书名，将用「未命名」建目录（建议在下载面板手动填书名）');
@@ -341,7 +441,7 @@ if (PROBE) {   // 只报元数据 + 话数
     } catch (e) { say('pixiv 列表失败: ' + e.message); }
   }
   if (!pickList) {
-    try { chList = checkChapters(await adapter.chapters(url), adapter.id); n = chList.length; } catch (e) { say('取章节失败: ' + e.message); chErr = String(e && e.message || e).slice(0, 160); }
+    try { chList = checkChapters(await adapter.chapters(url), adapter.id); n = chList.length; } catch (e) { const m = errText(e); say('取章节失败: ' + m); chErr = m.slice(0, 240); }
   }
   // 章节勾选列表: 每话带 done 标记(先按话 id 认, 老引擎书没有 id 记录就按预期话目录名兜底)
   let chapterList = null;
@@ -771,7 +871,17 @@ async function runTagBatch(tagUrl) {
 if (isTagBatch) { await runTagBatch(url); process.exit(0); }
 
 /* ================= 单画廊/单本正常流程 ================= */
-const list = checkChapters(await adapter.chapters(url), adapter.id);
+// 取章节失败(代理没开/站点改版/要登录)不能一路冒到 uncaughtException:
+// 用户端只会看到一段 Node 崩溃栈 + 退出码 1, 真正原因(fetch failed 背后是 ECONNREFUSED)全被埋掉。
+let list;
+try {
+  list = checkChapters(await adapter.chapters(url), adapter.id);
+} catch (e) {
+  const msg = errText(e);
+  say('取章节失败: ' + msg);
+  say('@@RESULT@@' + JSON.stringify({ ok: false, msg: ('取章节失败: ' + msg).slice(0, 300) }));
+  process.exit(1);
+}
 // nhentai: 把 v2 的 pages(每页 number/path)挂到章节对象上 —— 按页勾选和精确地址都靠它
 if (adapter.id === 'nhentai') {
   for (const c of list) {
@@ -785,6 +895,8 @@ if (adapter.id === 'nhentai') {
 if (!list.length) {
   say('站点没给章节表（共 0 话），不建目录、不写书库。');
   say('常见原因：这本是付费/受限内容、需要登录、地区限制，或者地址不是目录页。换一个来源或换本书吧。');
+  say('如果每个站都这样：先看上面的 [代理] 行 —— X / 小红书 / 抖音 / 微博 这类走浏览器的站点，');
+  say('浏览器本身连不上网就取不到任何内容，去「设置 → 代理」填对本机端口，或点「用浏览器打开」验证一下。');
   process.exit(1);
 }
 // 前端勾选: --pick id1,id2  只下选中的话(pixiv 用户作品集等)

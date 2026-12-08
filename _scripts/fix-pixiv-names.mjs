@@ -19,12 +19,14 @@ import { fileURLToPath } from 'node:url';
 
 const SELF = fileURLToPath(import.meta.url);
 if (process.env.JM_PROXY_READY !== '1') {   // 代理必须在进程启动时就位(NODE_USE_ENV_PROXY)
-  const r0 = spawnSync(process.execPath, [SELF, ...process.argv.slice(2)], {
-    stdio: 'inherit',
-    env: { ...process.env, NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost',
-           HTTP_PROXY: 'http://127.0.0.1:7890', HTTPS_PROXY: 'http://127.0.0.1:7890',
-           NODE_USE_ENV_PROXY: '1', JM_PROXY_READY: '1' }
-  });
+  // 不再写死 7890: 用户机器上代理可能在 7897(Clash Verge)/7891(v2ray), 或压根没开。
+  const rawPx = Object.prototype.hasOwnProperty.call(process.env, 'MANGA_PROXY') ? String(process.env.MANGA_PROXY || '') : undefined;
+  const { resolveProxy } = await import('./lib/proxy.mjs');
+  const px = (await resolveProxy({ prefer: rawPx, log: (s) => console.log(s) })).url;
+  const env2 = { ...process.env, NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost', JM_PROXY_READY: '1' };
+  if (px) { env2.HTTP_PROXY = px; env2.HTTPS_PROXY = px; env2.NODE_USE_ENV_PROXY = '1'; env2.MANGA_PROXY = px; }
+  else { delete env2.HTTP_PROXY; delete env2.HTTPS_PROXY; delete env2.NODE_USE_ENV_PROXY; env2.MANGA_PROXY = 'off'; }
+  const r0 = spawnSync(process.execPath, [SELF, ...process.argv.slice(2)], { stdio: 'inherit', env: env2 });
   process.exit(r0.status || 0);
 }
 
