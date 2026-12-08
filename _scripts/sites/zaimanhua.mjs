@@ -23,6 +23,28 @@ function authHeader() {
   } catch (e) {}
   return {};
 }
+function authState() {
+  try {
+    const raw = cookiesFor(HOST) || '';
+    const m = String(raw).match(/(?:^|;\s*)token=([^;]+)/);
+    const tk = m ? decodeURIComponent(m[1]) : '';
+    return { hasToken: !!tk, tokenLen: tk.length, file: 'cookies/' + HOST + '.txt' };
+  } catch (e) { return { hasToken: false, tokenLen: 0, file: 'cookies/' + HOST + '.txt' }; }
+}
+/* canRead=false 时给一条能照着做的提示。
+   之前这里什么都不说，空章节表一路传到上层，最终显示成「站点没给章节表（共 0 话）」——
+   用户既不知道是登录态过期，也不知道该去哪儿补，只能猜。 */
+function needLoginErr(ci) {
+  const st = authState();
+  const title = String(ci.title || '').trim();
+  const who = title ? ('《' + title + '》') : '这本书';
+  const how = '在调试浏览器里打开 manhua.zaimanhua.com 登录后，运行 node _scripts\\jm\\site-login.mjs manhua.zaimanhua.com';
+  const e = new Error(st.hasToken
+    ? ('再漫画' + who + '需要登录才能取章节：本机已有登录态（token ' + st.tokenLen + ' 位）但接口判为不可读，通常是登录态过期。请重新登录：' + how)
+    : ('再漫画' + who + '需要登录才能取章节：本机没有抓到登录态（_scripts/sites/' + st.file + ' 里没有 token）。请先' + how));
+  e.needLogin = true;
+  return e;
+}
 async function api(path, params) {
   const hd = Object.assign({}, H, cookieHeader(HOST), authHeader());
   const r = await fetch(API + path + '?' + Q + '&timestamp=' + Date.now() + '&' + params, { headers: hd });
@@ -51,7 +73,7 @@ export async function resolve(url) {
     desc: ci.description || null,
     cover: ci.cover || null,
     author: (ci.authorsTagList || []).map((x) => x.tagName).join(' / '),
-    status: (ci.statusTagList || []).map((x) => x.tagName).join(''),
+    status: (ci.statusTagList || []).map((x) => x.tagName).join('') + (ci.canRead === false ? ' · 需登录' : ''),
   };
 }
 // 有些书（如《孤独摇滚》）API 的 chapterList 是空的，章节只在页面客户端渲染后才出现。
@@ -99,12 +121,15 @@ export async function chapters(url) {
   const list = [];
   // 每组自带组名(连载 / 单行本 / 番外篇 / 其他系列), 章节自带真实标题 —— 都带上给上层决定怎么分书、怎么命名
   for (const grp of (ci.chapterList || [])) for (const c of (grp.data || [])) {
-    list.push({ id: String(c.chapter_id), title: c.chapter_title || '', group: grp.title || '', order: c.chapter_order || 0, url: 'https://manhua.zaimanhua.com/view/' + py + '/' + cid + '/' + c.chapter_id });
+    // book 必须带上: 接口没给页清单时要靠「书名 + 话名」拼图片地址, 缺了 book 这一步必然空手而归
+    list.push({ id: String(c.chapter_id), title: c.chapter_title || '', group: grp.title || '', order: c.chapter_order || 0, book: ci.title || '', url: 'https://manhua.zaimanhua.com/view/' + py + '/' + cid + '/' + c.chapter_id });
   }
   list.sort((a, b) => a.order - b.order);
   list.forEach((c, i) => { c.index = i + 1; });
   if (!list.length) {
-    // API 没给章节 -> 走浏览器抓 DOM
+    // 接口已明确判为不可读(canRead=false): 再走浏览器 DOM 也是白等 7 秒且抓不到东西，直接说清楚原因。
+    if (ci.canRead === false) throw needLoginErr(ci);
+    // API 没给章节(但没判不可读) -> 走浏览器抓 DOM
     const viaDom = await chaptersByBrowser(cid, ci.title || '');
     // DOM 里的顺序是「最新在前」，反转成正常顺序
     viaDom.reverse();
@@ -124,8 +149,9 @@ async function probeImages(book, chapter) {
   const bookVariants = Array.from(new Set([title, title.replace(/\s+/g, '')]));
   const H = { 'User-Agent': UA, Referer: 'https://manhua.zaimanhua.com/', Accept: 'image/*' };
   const prefixes = [];
-  for (const bv of bookVariants) for (const cv of nameVariants) {
-    prefixes.push('https://images.zaimanhua.com/g%2F' + encodeURIComponent(bv) + '%2F' + encodeURIComponent(cv) + '%2F');
+  // 现网图片路径是 /n%2F书名%2F话名%2F01.jpg; g%2F 是旧路径, 两者都试
+  for (const pre of ['n', 'g']) for (const bv of bookVariants) for (const cv of nameVariants) {
+    prefixes.push('https://images.zaimanhua.com/' + pre + '%2F' + encodeURIComponent(bv) + '%2F' + encodeURIComponent(cv) + '%2F');
   }
   // 页号命名两种：`2.jpg` / `02.jpg`。逐前缀试 4 种组合（1 / 01 / 2 / 02）确定用哪种。
   let prefix = '', pad = false;
@@ -162,6 +188,7 @@ export async function images(chapter) {
   const m = String(chapter.url || '').match(/\/view\/([^/]+)\/(\d+)\/(\d+)/);
   const cid = m ? m[2] : '';
   const chid = m ? m[3] : String(chapter.id);
+  let apiErr = '';
   try {
     const d = await api('/chapter/detail', 'comic_id=' + cid + '&chapter_id=' + chid);
     const ci = d.chapterInfo || {};
@@ -170,7 +197,18 @@ export async function images(chapter) {
       const list = arr.map((x) => (typeof x === 'string' ? x : (x.url || x.page_url || x.image_url || ''))).filter(Boolean);
       if (list.length) return list;
     }
-  } catch (e) {}
-  // 接口没给 -> 拼地址探测
-  return probeImages(chapter.book, chapter);
+    apiErr = (d && d.errno ? ('接口 errno=' + d.errno + ' ' + String(d.errmsg || '').trim()) : '接口没返回页清单');
+  } catch (e) { apiErr = '接口请求失败: ' + String((e && e.message) || e).slice(0, 80); }
+  // 接口没给 -> 拼地址探测(需要书名+话名, 缺一个就没法拼)
+  const probed = await probeImages(chapter.book, chapter);
+  if (probed.length) return probed;
+  // 都拿不到: 别再让上层只报一句「没拿到图片」, 把断在哪一步说清楚
+  const st = authState();
+  const why = [];
+  why.push(apiErr);
+  why.push(chapter.book ? '拼地址探测也没命中' : '没有书名, 无法拼地址探测');
+  why.push(st.hasToken ? '本机已有登录态' : '本机没有登录态');
+  const e2 = new Error('取不到页清单（' + why.join('；') + '）—— 若刚登录过, 重新抓一次登录态; 若是付费或受限章节, 需要账号有对应权限');
+  e2.noImages = true;
+  throw e2;
 }

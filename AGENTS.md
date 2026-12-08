@@ -116,6 +116,9 @@ _dist/书库-1.1.9-portable.exe
 
 ```powershell
 Get-Process electron -ErrorAction SilentlyContinue | Stop-Process -Force
+# 必须: 环境里带着 ELECTRON_RUN_AS_NODE=1 时, 打包版会被当成 Node 启动,
+# 报「书库.exe: bad option: --remote-debugging-port=9860」, 连带 10 项检查全挂(不是产物的问题)
+Remove-Item Env:\ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 node _scripts/jm/verify/verify-packaged.mjs
 ```
 

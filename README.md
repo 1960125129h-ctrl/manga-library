@@ -139,8 +139,14 @@ cd _app; .\node_modules\.bin\electron.cmd .
 powershell -NoProfile -ExecutionPolicy Bypass -File '_dist\build.ps1'
 
 # 打包产物验收（33 项：凭据 / 私人数据 / 首启同步 / 升级）
+# 先清掉 ELECTRON_RUN_AS_NODE，否则打包版会被当成 Node 启动，见下方说明
+Remove-Item Env:\ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 node _scripts\jm\verify\verify-packaged.mjs
 ```
+
+**验收前必须清掉 `ELECTRON_RUN_AS_NODE`。** 某些编辑器、集成终端或工具链会把它设成 `1` 并传给子进程；Electron 见到这个变量就不再开窗口，而是以纯 Node 模式运行，于是 `--remote-debugging-port` 成了非法参数，验收从「打包版起了窗口」那一步开始连锁失败——现象是 10 项 FAIL，日志尾部只有一行 `书库.exe: bad option: --remote-debugging-port=9860`。
+
+它只影响验收时的判断，与打包产物本身和用户端无关；清掉变量重跑即可全过。
 
 **完整的发版流程（九步，含版本号、日志生成、标签、Release 上传）见 `AGENTS.md` 第三节。**
 
