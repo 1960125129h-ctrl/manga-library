@@ -1,7 +1,7 @@
 // 再漫画 (manhua.zaimanhua.com) 适配器: 纯 HTTP API, 不用浏览器
 // 登录态: node _scripts\jm\site-login.mjs manhua.zaimanhua.com --wait
 // 存到 _scripts\sites\cookies\manhua.zaimanhua.com.txt
-import { cookieHeader, cookiesFor } from './cookies.mjs';
+import { cookieHeader, cookiesFor, ensureCookies } from './cookies.mjs';
 const API = 'https://manhua.zaimanhua.com/api/v1/comic2';
 const HOST = 'manhua.zaimanhua.com';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36';
@@ -38,10 +38,11 @@ function needLoginErr(ci) {
   const st = authState();
   const title = String(ci.title || '').trim();
   const who = title ? ('《' + title + '》') : '这本书';
-  const how = '在调试浏览器里打开 manhua.zaimanhua.com 登录后，运行 node _scripts\\jm\\site-login.mjs manhua.zaimanhua.com';
+  const how = '在调试浏览器（点本站名弹出的那个窗口）里打开 manhua.zaimanhua.com 登录并保持窗口开着，然后重新下载——软件会自动把登录态取过来';
+  const how2 = '也可以手动抓一次：node _scripts\\jm\\site-login.mjs manhua.zaimanhua.com';
   const e = new Error(st.hasToken
-    ? ('再漫画' + who + '需要登录才能取章节：本机已有登录态（token ' + st.tokenLen + ' 位）但接口判为不可读，通常是登录态过期。请重新登录：' + how)
-    : ('再漫画' + who + '需要登录才能取章节：本机没有抓到登录态（_scripts/sites/' + st.file + ' 里没有 token）。请先' + how));
+    ? ('再漫画' + who + '需要登录才能取章节：本机已有登录态（token ' + st.tokenLen + ' 位）但接口判为不可读，通常是登录态过期。' + how + '。' + how2)
+    : ('再漫画' + who + '需要登录才能取章节：本机没有抓到登录态，也未能从调试浏览器取到。' + how + '。' + how2));
   e.needLogin = true;
   return e;
 }
@@ -114,6 +115,8 @@ async function chaptersByBrowser(cid, bookTitle) {
 }
 
 export async function chapters(url) {
+  // 本机还没有该站登录态时, 先从正在运行的调试浏览器补一次(用户在那里登过就不用再去敲命令)
+  await ensureCookies(HOST, { log: (s) => console.log(s) });
   const cid = comicId(url);
   const d = await api('/comic/detail', 'id=' + cid);
   const ci = d.comicInfo || {};
