@@ -270,18 +270,54 @@ if (!url && argv.includes("--tag-next")) url = arg("tag-next");   // 续取模�
       say('@@RESULT@@' + JSON.stringify({ ok: false, msg: '「浏览器标签」是待挑列表，不能整包下载：请在列表里勾选作品后点「下载选中」' }));
       process.exit(2);
     }
+    /* 抖音 / 小红书的 URL 判定：只认「单条作品 / 单篇笔记」。
+       主页（抖音 /user/<sec_uid>、小红书 /user/profile/<id>）以及收藏、喜欢、发现流、搜索结果都是
+       容器页，展开就是上百本 —— 既不当作品页收，也不在这里收（主页链接本来就不该走这条道）。
+       抖音: /note/<id>、/video/<id>；主页刷到某一条时地址栏挂 ?modal_id=<id>
+       小红书: /explore/<id>、/discovery/item/<id>、/note/<id>；主页/推荐流弹窗挂 ?noteId=<id>
+       （xhslink.com 短链打开后浏览器已跳成 explore/<id>，这里只按跳转后的落地址判断） */
+    const DY_HOST = (u) => /(^|\.|\/\/)(douyin|iesdouyin)\.com\//i.test(u);
+    const XHS_HOST = (u) => /(^|\.|\/\/)(xiaohongshu\.com|xhslink\.com)\//i.test(u);
+    // 列表里显示的 id：EH/nhentai/pixiv 是数字 id，抖音作品和小红书笔记各取自己的作品 id
+    const workIdOf = (u) => {
+      const s = String(u || '');
+      const m = s.match(/\/(?:g|artworks)\/(\d+)/) ||
+        s.match(/\/(?:note|video)\/(\d{6,})/) || s.match(/[?&]modal_id=(\d{6,})/) ||
+        s.match(/\/(?:explore|discovery\/item|note)\/([0-9a-z]{16,})/i) || s.match(/[?&]noteId=([0-9a-z]{16,})/i);
+      return m ? m[1] : '';
+    };
+    /* 待挑列表的去重键：抖音/小红书按作品 id（同一篇笔记的 xsec_token 会过一阵就换一个，
+       拿完整 URL 比会被当成两本）；其余站按去掉 query 的地址。 */
+    const pendKey = (u) => {
+      const s = String(u || '').trim();
+      if (!s) return '';
+      const wid = workIdOf(s);
+      if (wid && DY_HOST(s)) return 'dy:' + wid;
+      if (wid && XHS_HOST(s)) return 'xhs:' + wid;
+      return s.replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase();
+    };
+    /* 抖音 / 小红书的 URL 判定在这里，是因为下面的 libUrls/prune 要用 pendKey，
+       先定义再被调用，别把它们挪到后面（const 有暂时性死区）。 */
+    const isDyWork = (u) => DY_HOST(u) && (/\/note\/\d{6,}/i.test(u) || /\/video\/\d{6,}/i.test(u) || /[?&]modal_id=\d{6,}/i.test(u));
+    const isXhsWork = (u) => XHS_HOST(u) && (/\/explore\/[0-9a-z]{16,}/i.test(u) || /\/discovery\/item\/[0-9a-z]{16,}/i.test(u) || /\/note\/[0-9a-z]{16,}/i.test(u) || /[?&]noteId=[0-9a-z]{16,}/i.test(u));
+    const isWork = (u) => /e-hentai\.org\/g\/\d+\/[0-9a-f]+/i.test(u) || /nhentai\.net\/g\/\d+/i.test(u) || /pixiv\.net\/artworks\/\d+/i.test(u) || isDyWork(u) || isXhsWork(u);
+    const isBox = (u) => /pixiv\.net\/users\/\d+/i.test(u) || /e-hentai\.org\/tag\//i.test(u) ||
+      (DY_HOST(u) && !isDyWork(u) && (/\/user\//i.test(u) || /\/search\//i.test(u) || /\/discover/i.test(u))) ||
+      (XHS_HOST(u) && !isXhsWork(u) && (/\/user\/profile\//i.test(u) || /\/explore(\/|\?|$)/i.test(u) || /\/search_result/i.test(u) || /\/board\//i.test(u)));
     const fsx = await import('node:fs');
     const PENDING = path.join(LIB, '_scripts', 'jm', 'pending.json');
     const LIBJ = path.join(LIB, 'library.json');
     const readPending = () => { try { const a = JSON.parse(fsx.readFileSync(PENDING, 'utf8')); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
     const writePending = (l) => { try { fsx.writeFileSync(PENDING, JSON.stringify(l, null, 1), 'utf8'); } catch (e) {} };
     const libTxt = () => { try { return fsx.readFileSync(LIBJ, 'utf8'); } catch (e) { return ''; } };
-    const libUrls = () => { try { const j = JSON.parse(fsx.readFileSync(LIBJ, 'utf8')); const c = (j && j.comics) || {}; return new Set(Object.keys(c).map((k) => String((c[k] && c[k].source && c[k].source.url) || '').trim()).filter(Boolean)); } catch (e) { return new Set(); } };
-    const prune = () => { const set = libUrls(); const l = readPending(); const k = l.filter((x) => !set.has(String(x.url || '').trim())); if (k.length !== l.length) writePending(k); return k; };
-    const BT_PORT = 9333;
+    const libUrls = () => { try { const j = JSON.parse(fsx.readFileSync(LIBJ, 'utf8')); const c = (j && j.comics) || {}; return new Set(Object.keys(c).map((k) => String((c[k] && c[k].source && c[k].source.url) || '').trim()).filter(Boolean).map((u) => pendKey(u))); } catch (e) { return new Set(); } };
+    const prune = () => { const set = libUrls(); const l = readPending(); const k = l.filter((x) => !set.has(pendKey(x.url))); if (k.length !== l.length) writePending(k); return k; };
+    // 端口和主进程一致地自动探测：Chrome 监听 9333、Edge 监听 9334，谁在用就连谁
+    let BT_PORT = 9333;
+    for (const p of [9333, 9334]) {
+      try { const rr = await fetch('http://127.0.0.1:' + p + '/json/version', { signal: AbortSignal.timeout(1500) }); if (rr.ok) { BT_PORT = p; break; } } catch (e) {}
+    }
     const mode = String(url).split(':')[1] || 'list';
-    const isWork = (u) => /e-hentai\.org\/g\/\d+\/[0-9a-f]+/i.test(u) || /nhentai\.net\/g\/\d+/i.test(u) || /pixiv\.net\/artworks\/\d+/i.test(u);
-    const isBox = (u) => /pixiv\.net\/users\/\d+/i.test(u) || /e-hentai\.org\/tag\//i.test(u);
     const emit = (list, desc) => {
       say('@@RESULT@@' + JSON.stringify({ ok: true, site: 'browsertabs', title: '浏览器标签', rawTitle: '', author: '', desc: desc, cover: '', chapters: list.length, url: url, tagBatch: true, galleries: list, next: '' }));
       process.exit(0);
@@ -329,27 +365,46 @@ if (!url && argv.includes("--tag-next")) url = arg("tag-next");   // 续取模�
       const key = t.url.replace(/[?#].*$/, '');
       if (seen[key]) continue;
       seen[key] = 1;
-      const idm = t.url.match(/\/(?:g|artworks)\/(\d+)/);
-      fresh.push({ title: (t.title || '').replace(/\s*[-\u2013]\s*(E-Hentai|nhentai|pixiv).*$/i, '').trim() || t.url, url: t.url, thumb: '', extra: '待取封面', tabId: t.id, id: idm ? idm[1] : '' });
+      const wid = workIdOf(t.url);
+      fresh.push({ title: (t.title || '').replace(/\s*[-\u2013]\s*(E-Hentai|nhentai|pixiv).*$/i, '').trim() || t.url, url: t.url, thumb: '', extra: '待取封面', tabId: t.id, id: wid });
     }
+    // 单本解析最多等 90 秒: 适配器里任何一步挂住(标签被浏览器冻结 / CDP 不回响应),
+    // 就跳过这一本继续下一本 —— 不让一条卡死把整批几十本一起拖住。
+    const withTimeout = (pr, ms, what) => Promise.race([
+      pr,
+      new Promise((res, rej) => { const t = setTimeout(() => rej(new Error((what || '解析') + '超时 ' + Math.round(ms / 1000) + ' 秒（已跳过，稍后点重试补）')), ms); if (t.unref) t.unref(); }),
+    ]);
     const resolveOne = async (item) => {
       try {
         const ad = pickAdapter(item.url);
         if (!ad || !ad.resolve) return;
-        const m = await ad.resolve(item.url);
+        const m = await withTimeout(ad.resolve(item.url), 25000, '解析');
         if (m && m.title) item.title = m.title;
         if (m && m.cover) { item.thumb = m.cover; if (m.coverCrop) { item.cl = m.coverCrop.cl; item.ct = m.coverCrop.ct; item.cw = m.coverCrop.cw; item.ch = m.coverCrop.ch; } }
         if (m && m.status) item.extra = m.status;
         if (!item.thumb && ad.pageList) {
-          try { const pl = await ad.pageList(item.url); if (pl && pl[0] && pl[0].thumb) { item.thumb = pl[0].thumb; item.cl = pl[0].cl; item.ct = pl[0].ct || 0; item.cw = pl[0].cw || 200; item.ch = pl[0].ch || 300; } } catch (e) {}
+          try { const pl = await withTimeout(ad.pageList(item.url), 60000, '取封面'); if (pl && pl[0] && pl[0].thumb) { item.thumb = pl[0].thumb; item.cl = pl[0].cl; item.ct = pl[0].ct || 0; item.cw = pl[0].cw || 200; item.ch = pl[0].ch || 300; } } catch (e) {}
         }
       } catch (e) { say('  解析失败(仍保留): ' + String(e.message || e).slice(0, 60)); }
     };
-    let next = 0;
-    const CONC = 4;
-    await Promise.all(Array.from({ length: CONC }, async () => { while (next < fresh.length) { const it = fresh[next++]; await resolveOne(it); } }));
+    let next = 0, doneN = 0;
+    const totalN = fresh.length;
+    const CONC = 3;   // 抖音/小红书每本都要读一次页面, 并发再高容易被风控, 也不见得更快
+    await Promise.all(Array.from({ length: CONC }, async () => {
+      while (next < fresh.length) {
+        const it = fresh[next++];
+        await resolveOne(it);
+        doneN++;
+        // 这行会经 probeSite 转成 dl:resolve-log 送到界面: 几十本跑几分钟, 没进度就像卡死
+        say('解析进度 ' + doneN + '/' + totalN + '：' + String(it.title || it.url).slice(0, 42));
+      }
+    }));
     const pend = prune();
-    for (const it of fresh) if (!pend.some((x) => x.url === it.url)) pend.push(it);
+    for (const it of fresh) {
+      const hit = pend.find((x) => pendKey(x.url) === pendKey(it.url));
+      if (hit) Object.assign(hit, it);   // 同一条作品: 换成这次的地址(带上最新 token)并刷新标题/封面, 不再多列一行
+      else pend.push(it);
+    }
     writePending(pend);
     const kept = prune();
     say('新列 ' + fresh.length + ' 本, 待挑列表现在共 ' + kept.length + ' 本（容器页 ' + boxes.length + ' 个已跳过）');

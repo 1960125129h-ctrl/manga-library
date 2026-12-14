@@ -51,17 +51,57 @@ let LIB = readCfg().libraryRoot || DEFAULT_LIB;
 /* ---------- 环境解析: 代理 / 真实 Node / 打包版资源同步 ---------- */
 
 // 代理: 配置里没写就沿用旧的 127.0.0.1:7890; 写 off 或空串 = 直连
-function proxyUrl() {
+function cfgProxyRaw() {
   let v = 'http://127.0.0.1:7890';
   try { const c = readCfg(); if (Object.prototype.hasOwnProperty.call(c, 'proxy')) v = c.proxy; } catch (e) {}
-  const s = String(v == null ? '' : v).trim();
+  return String(v == null ? '' : v).trim();
+}
+function proxyUrl() {   // 配置值 → 规范化地址; 空串 = 直连
+  const s = cfgProxyRaw();
   if (!s || s === 'off' || s === 'none' || s === 'direct') return '';
   return /^https?:\/\//i.test(s) ? s : 'http://' + s;
 }
+let PROXY_ACTIVE = null;   // 探活之后真正在用的地址; '' = 直连; null = 还没探过
+let PROXY_SRC = 'direct';
 function proxyEnv() {
-  const p = proxyUrl();
+  const p = (PROXY_ACTIVE === null) ? proxyUrl() : PROXY_ACTIVE;
   if (!p) return { MANGA_PROXY: 'off' };
   return { HTTP_PROXY: p, HTTPS_PROXY: p, NODE_USE_ENV_PROXY: '1', MANGA_PROXY: p };
+}
+// 只有探过的值才让子进程跳过探测; 没探过就别贴 JM_PROXY_READY, 让 fetch-book 自己再探一遍
+function proxyEnvReady() {
+  const e = proxyEnv();
+  if (PROXY_ACTIVE !== null) e.JM_PROXY_READY = '1';
+  return e;
+}
+/* 读配置里的代理 + 探活, 结果写进 PROXY_ACTIVE / process.env.MANGA_PROXY。
+   启动时跑一次, 设置面板保存代理后再跑一次 —— 以前只在启动时探一次,
+   用户后开代理或改端口都得重启应用才生效(用户反馈: 改了没用)。 */
+async function applyProxy(kind) {
+  const k = kind || '代理';
+  let r = null;
+  try {
+    const m = await import(pathToFileURL(path.join(LIB, '_scripts', 'lib', 'proxy.mjs')).href);
+    r = await m.resolveProxy({ prefer: proxyUrl(), log: function (s) { logLine('代理', s); } });
+  } catch (e) {
+    r = { url: proxyUrl(), source: proxyUrl() ? 'config' : 'direct' };   // 探测模块缺失/异常: 按配置直接用, 别把下载全掐了
+    logLine('代理', '[代理] 探测异常, 按配置使用: ' + ((e && e.message) || e));
+  }
+  PROXY_ACTIVE = String((r && r.url) || '');
+  PROXY_SRC = String((r && r.source) || 'direct');
+  process.env.MANGA_PROXY = PROXY_ACTIVE || 'off';
+  logLine(k === '启动' ? '启动' : '设置', '[代理] 实际使用 ' + (PROXY_ACTIVE || '直连') + '（来源 ' + PROXY_SRC + '）');
+  return { ok: true, url: PROXY_ACTIVE, source: PROXY_SRC, cfg: cfgProxyRaw() };
+}
+/* 上次没探到代理、但配置里确实写了地址(不是 off): 下载前再探一次。
+   这就是用户实际踩到的场景 —— 先开书库、后开代理, 老代码整场锁死在直连,
+   只能重启应用。现在下一次下载自己会重探, 30 秒内不重复扫端口。 */
+let PROXY_LAST_TRY = 0;
+async function refreshProxyIfStale() {
+  if (PROXY_ACTIVE !== '' || !proxyUrl()) return;
+  if (Date.now() - PROXY_LAST_TRY < 30000) return;
+  PROXY_LAST_TRY = Date.now();
+  try { await applyProxy('下载'); } catch (e) {}
 }
 
 // 真实 Node(>=24): 随包 node.exe 优先, 其次 PATH。
@@ -610,15 +650,8 @@ app.whenReady().then(async () => {
   // 用户端最常见的故障就在这里 —— 默认猜 7890, 实际装的是 7897(Clash Verge)或者根本没开代理,
   // 结果每个 fetch 都 ECONNREFUSED, 日志只有一句 fetch failed, 下载直接退出码 1。
   // 不阻塞启动: 探完把结果写回 process.env, 之后启动的子进程读到的就是修正后的值。
-  try {
-    import(pathToFileURL(path.join(LIB, '_scripts', 'lib', 'proxy.mjs')).href)
-      .then(function (m) { return m.resolveProxy({ prefer: proxyUrl(), log: function (s) { logLine('代理', s); } }); })
-      .then(function (r) {
-        process.env.MANGA_PROXY = r.url || 'off';
-        logLine('启动', '[代理] 实际使用 ' + (r.url || '直连') + '（来源 ' + r.source + '）');
-      })
-      .catch(function (e) { logLine('代理', '探测失败(不影响下载): ' + ((e && e.message) || e)); });
-  } catch (e) {}
+  // 设置面板改代理走同一个 applyProxy, 所以改完不用重启。
+  applyProxy('启动').catch(function (e) { logLine('代理', '探测失败(不影响下载): ' + ((e && e.message) || e)); });
 
   // pixiv 图片(i.pximg.net)需要 Referer 头才能访问, 自动给这类请求加上
   try {
@@ -958,6 +991,14 @@ ipcMain.handle('set:showSize', (e, v) => {
   try { const c = readCfg(); c.showSize = !!v; writeCfg(c); return { ok: true }; } catch (err) { return { ok: false, msg: String(err) }; }
 });
 
+// 设置面板的「网络代理」: 读取现状 / 保存并重新探活(不用重启应用)
+ipcMain.handle('proxy:get', () => ({ cfg: cfgProxyRaw(), active: PROXY_ACTIVE || '', source: PROXY_SRC }));
+ipcMain.handle('proxy:set', async (e, v) => {
+  const raw = String(v == null ? '' : v).trim();
+  try { const c = readCfg(); c.proxy = raw; writeCfg(c); } catch (err) { return { ok: false, msg: '写入配置失败: ' + String((err && err.message) || err) }; }
+  return await applyProxy('设置');
+});
+
 ipcMain.handle('lib:rescan', async (e, opts) => {
   rescanInProgress = true;
   pendingReload = false;
@@ -1014,7 +1055,7 @@ function collectAuthor(author) {
     if (!fs.existsSync(script)) return resolve(null);
     let buf = '';
     let p;
-    try { p = require('node:child_process').spawn(NODE_BIN, [script, '--author', String(author)], { cwd: LIB, env: { ...process.env, ...proxyEnv(), JM_PROXY_READY: '1' } }); }
+    try { p = require('node:child_process').spawn(NODE_BIN, [script, '--author', String(author)], { cwd: LIB, env: { ...process.env, ...proxyEnvReady() } }); }
     catch (e) { return resolve(null); }
     p.stdout.on('data', (d) => { buf += d; });
     p.on('error', () => resolve(null));
@@ -1089,16 +1130,27 @@ function updateTaskbarProgress(ev) {
 
 // 通用解析: 交给适配器 CLI(_scripts\sites\fetch-book.mjs --probe), 它自己会把代理环境准备好
 let probeChild = null;
+// 「浏览器标签」批量收集要逐个解析几十本（抖音一条作品就要读一次页面），
+// 和单本解析共用 probeChild 会互相杀：点一次「收下这一页」就把整批解析打断，
+// 5 分钟的超时也撑不到 47 本跑完 → 界面表现为「解析中断」。所以给它单独一条槽 + 更长的超时。
+let batchChild = null;
 async function probeSite(url, onMore) {
   const u = String(url || '').trim();
   if (!u) return { ok: false, msg: '地址不能为空' };
   const script = path.join(LIB, '_scripts', 'sites', 'fetch-book.mjs');
   if (!fs.existsSync(script)) return { ok: false, msg: '找不到 _scripts\\sites\\fetch-book.mjs' };
+  await refreshProxyIfStale();   // 上次没代理、但配置里写了端口: 说不定这会儿代理已经打开了
   const { spawn } = require('node:child_process');
-  if (probeChild) { try { probeChild.kill(); } catch (e) {} probeChild = null; }
+  const isBatch = /^browsertabs:/i.test(u);
+  if (isBatch) {
+    if (batchChild) { try { batchChild.kill(); } catch (e) {} batchChild = null; }
+  } else if (probeChild) { try { probeChild.kill(); } catch (e) {} probeChild = null; }
   const out = await new Promise((res) => {
     const p2 = spawn(NODE_BIN, [script, '--probe', '--url', u], { cwd: LIB, env: { ...process.env } });
-    probeChild = p2;
+    if (isBatch) batchChild = p2; else probeChild = p2;
+    // 批量收集要跑几十本, 单本解析几十秒就完; 超时分开设, 到点才 kill
+    const killMs = isBatch ? 1800000 : 300000;
+    const killTimer = setTimeout(() => { try { p2.kill(); } catch (e2) {} }, killMs);
     let buf = '', result = null;
     const feed = (d) => {
       buf += String(d);
@@ -1113,6 +1165,7 @@ async function probeSite(url, onMore) {
         if (line.indexOf('@@WORKS-DONE@@') >= 0) {
           if (onMore) { try { const j2 = JSON.parse(line.slice(14)); onMore({ done: true, total: j2.total }); } catch (e) {} }
           if (probeChild === p2) probeChild = null;
+          if (batchChild === p2) batchChild = null;
           continue;
         }
         if (line.indexOf('@@WORKS-ERR@@') >= 0) {
@@ -1131,9 +1184,8 @@ async function probeSite(url, onMore) {
     };
     p2.stdout.on('data', feed);
     p2.stderr.on('data', feed);
-    p2.on('error', (err) => res('SPAWN-ERR ' + String(err && err.message || err)));
-    p2.on('exit', () => res(result ? result : buf));
-    setTimeout(() => { try { p2.kill(); } catch (e2) {} }, 300000);
+    p2.on('error', (err) => { clearTimeout(killTimer); res('SPAWN-ERR ' + String(err && err.message || err)); });
+    p2.on('exit', () => { clearTimeout(killTimer); res(result ? result : buf); });
   });
   const line = String(out).split('\n').filter((l) => l.indexOf('@@RESULT@@') >= 0).pop();
   if (!line) return { ok: false, msg: '解析失败: ' + String(out).trim().split('\n').slice(-3).join(' ') };
@@ -1269,7 +1321,8 @@ ipcMain.handle('dl:start', async (e, opts) => {
   if (opts.chapterId) args.push('--chapter-id', String(opts.chapterId));   // 页勾选时锁定预览所属的那一章
   dlActive = true; pendingReload = false;   // jmRunning 归源站更新/jm 任务独立使用, 双路并行各自管自己的静默标记
   logLine('下载', '[开始] ' + url + ' -> ' + safe(dirName) + (args.indexOf('--from') >= 0 ? ' [' + args.slice(args.indexOf('--from')).join(' ') + ']' : ''));
-  dlProc = spawn(NODE_BIN, args, { cwd: LIB, env: { ...process.env } });
+  await refreshProxyIfStale();   // 代理是后开的: 这里再探一次, 不用重启
+  dlProc = spawn(NODE_BIN, args, { cwd: LIB, env: { ...process.env, ...proxyEnvReady() } });
   let buf = '', doneInfo = null, lastProgSent = 0, childRebuilt = false, lastErrMsg = '';
   const SD = (ev) => sendDl(Object.assign({ src: 'dl' }, ev));   // 通用下载链路事件统一打 src:'dl'
   const handleLine = (line) => {
@@ -1392,8 +1445,9 @@ ipcMain.handle('dl:startBatch', async (e, req) => {
       if (j.pages) args.push('--pages', String(j.pages));
       if (j.chapters) args.push('--chapters', String(j.chapters));
       if (j.merge) args.push('--merge');
+      await refreshProxyIfStale();   // 代理后开的情况: 每 30 秒最多重探一次, 后面的书直接吃探到的值
       const res = await new Promise((resolve) => {
-        const child = spawn(NODE_BIN, args, { cwd: LIB, env: { ...process.env } });
+        const child = spawn(NODE_BIN, args, { cwd: LIB, env: { ...process.env, ...proxyEnvReady() } });
         dlBatchProc = child;
         let buf = '', lastProgSent = 0, lastStage = '', doneInfo = null, childRebuilt = false, lastErrMsg = '';
         const handleLine = (line) => {
@@ -1505,12 +1559,45 @@ async function resolveBrowserPort() {
   }
   return 0;
 }
+// 抖音 / 小红书：只有「单条作品 / 单篇笔记」算作品页。
+// 主页（抖音 /user/…、小红书 /user/profile/…）和收藏、喜欢、发现流、搜索结果都是容器页，
+// 展开就是上百本：既不算作品页（「收下这一页」会拦下），也不进「列出开着的标签」。
+// 判定口径必须和 _scripts/sites/fetch-book.mjs 里的 isWork/isBox 一致，改一处要同步另一处。
+const DY_HOST_RE = /(^|\.|\/\/)(douyin|iesdouyin)\.com\//i;
+const XHS_HOST_RE = /(^|\.|\/\/)(xiaohongshu\.com|xhslink\.com)\//i;
+function isDyWorkUrl(s) {
+  return DY_HOST_RE.test(s) && (/\/note\/\d{6,}/i.test(s) || /\/video\/\d{6,}/i.test(s) || /[?&]modal_id=\d{6,}/i.test(s));
+}
+function isXhsWorkUrl(s) {
+  return XHS_HOST_RE.test(s) && (/\/explore\/[0-9a-z]{16,}/i.test(s) || /\/discovery\/item\/[0-9a-z]{16,}/i.test(s) || /\/note\/[0-9a-z]{16,}/i.test(s) || /[?&]noteId=[0-9a-z]{16,}/i.test(s));
+}
 function isWorkTabUrl(u) {
-  return /e-hentai\.org\/g\/\d+\/[0-9a-f]+/i.test(u) ||
-         /nhentai\.net\/g\/\d+/i.test(u) ||
-         /pixiv\.net\/artworks\/\d+/i.test(u) ||
-         /pixiv\.net\/users\/\d+/i.test(u) ||
-         /e-hentai\.org\/tag\//i.test(u);
+  const s = String(u || '');
+  return /e-hentai\.org\/g\/\d+\/[0-9a-f]+/i.test(s) ||
+         /nhentai\.net\/g\/\d+/i.test(s) ||
+         /pixiv\.net\/artworks\/\d+/i.test(s) ||
+         /pixiv\.net\/users\/\d+/i.test(s) ||
+         /e-hentai\.org\/tag\//i.test(s) ||
+         isDyWorkUrl(s) ||
+         isXhsWorkUrl(s);
+}
+// 作品 id：EH/nhentai/pixiv 的数字 id、抖音作品 id、小红书笔记 id（待挑列表去重用）
+function workIdOfUrl(s) {
+  const t = String(s || '');
+  const m = t.match(/\/(?:g|artworks)\/(\d+)/) ||
+    t.match(/\/(?:note|video)\/(\d{6,})/) || t.match(/[?&]modal_id=(\d{6,})/) ||
+    t.match(/\/(?:explore|discovery\/item|note)\/([0-9a-z]{16,})/i) || t.match(/[?&]noteId=([0-9a-z]{16,})/i);
+  return m ? m[1] : '';
+}
+// 待挑列表的去重键：抖音/小红书按作品 id（同一篇笔记的 xsec_token 过一阵就换一个，拿完整 URL 比会当成两本），
+// 其余站按去掉 query 的地址。口径和 _scripts/sites/fetch-book.mjs 的 pendKey 一致。
+function pendingKey(u) {
+  const s = String(u || '').trim();
+  if (!s) return '';
+  const wid = workIdOfUrl(s);
+  if (wid && DY_HOST_RE.test(s)) return 'dy:' + wid;
+  if (wid && XHS_HOST_RE.test(s)) return 'xhs:' + wid;
+  return s.replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase();
 }
 // 禁漫作品页: 只认 /album/<id> 和 /photo/<id>; 首页/搜索页/标签列表页一律不算(容器页会展开成上百本)
 // 镜像域名很多(18comic.vip/.org/.club/.one, jmcomic1.me ...), 所以按 host 里的 18comic/jmcomic 判断, 不写死域名
@@ -1554,9 +1641,12 @@ function inLibrary(url) {
   try {
     const lib = JSON.parse(fs.readFileSync(path.join(LIB, 'library.json'), 'utf8'));
     const comics = (lib && lib.comics) || {};
+    const key = pendingKey(u);
     for (const k of Object.keys(comics)) {
       const s = comics[k] && comics[k].source;
-      if (s && String(s.url || '').trim() === u) return true;
+      const cu = s && String(s.url || '').trim();
+      if (!cu) continue;
+      if (cu === u || pendingKey(cu) === key) return true;   // 精确相同, 或同一条作品(抖音/小红书换了 token)
     }
     return false;
   } catch (e) { return false; }
@@ -1572,7 +1662,10 @@ ipcMain.handle('tabs:pending-add', (e, item) => {
   const it = item && typeof item === 'object' ? item : null;
   if (!it || !it.url) return { ok: false, msg: '没有 url' };
   const list = prunePending();
-  if (!list.some((x) => x.url === it.url)) list.push(it);
+  const k = pendingKey(it.url);
+  const hit = list.find((x) => pendingKey(x.url) === k);
+  if (hit) Object.assign(hit, it);   // 同一条作品: 换成刚收下的地址(带最新 token), 刷新标题/封面, 不新增一行
+  else list.push(it);
   writePending(list);
   return { ok: true, count: list.length };
 });

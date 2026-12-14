@@ -18,7 +18,8 @@ import { initReaderPanel, renderChapters, chStep, bmFind, bmToggle, bmSync, show
 import { initReaderView, saveReaderDefaults, applyReaderTheme, makeImg, syncSideHandles, scrollThumbToCenter, saveRev, panCanvas, spreads, spreadIndex, preload, preloadAround, syncThumbsActive } from '../reader/view.js';
 import { initLibraryStore, setCACHE, libEntry, manifestOf, entryOf, noteOf, revOf, meta, setMeta, prog, setProg, libSave,
          totalPages, innerAuthor, authorKey, platformOf, isBigPlat, unitP, unitQ, dupKey, cn2num, sortKey,
-         bookCmp, bookSortKey, coverPage, countIn, groupLabelFor, authorOf, buildSearchHay, flushProg } from '../library/store.js';
+         bookCmp, bookSortKey, coverPage, countIn, groupLabelFor, authorOf, buildSearchHay, flushProg,
+         seriesVolOf } from '../library/store.js';
 import { initShelfSelect, selHas, selClear, selToggle, selRange, selNewAlbum, selRemoveFromAlbum, selDelete, selCategory, addToAlbum, removeFromAlbum, inAlbum, albumCount, visibleDirs, deleteMany } from '../shelf/select.js';
 import { initShelfUtil, clampTags, gridCellW, keepScroll, jumpToCard, scrollers, finishReorder, updateFilterBadge, copyText, thumbOf, extractCardColor } from '../shelf/util.js';
 import { initShelfActions, editNote, autoTags, toggleFav, setRating, renameBookDir, mergeBook, confirmDelete, findDupGroups, loadBookTimes, dupDialog, manageCat } from '../shelf/book-actions.js';
@@ -30,7 +31,8 @@ import { initShelfDrag, applyGroupDrop, makeGroupDrop, autoScroll, dragScrollTic
 import { initReaderRender, render, renderPaged, renderScroll, applyThumbs, updateInfo, syncButtons, stripSeek } from '../reader/render.js';
 import { initReaderOpen, vtWrap, openComic, closeComic, flyOpenComic, flyCloseComic, openByDir, reopenLast, save, perfSample, delImage, delChapter } from '../reader/open.js';
 import { initReaderZoom, applyZoom, centerCanvas, zoomStep, zoomAt, onWheel, refit } from '../reader/zoom.js';
-import { initReaderNav, nextPage, prevPage, nextChapter, prevChapter, cur, pages, clamp, openThemeDialog, bgParallax } from '../reader/nav.js';
+import { initReaderNav, nextPage, prevPage, nextChapter, prevChapter, cur, pages, clamp, openThemeDialog, bgParallax,
+         isAutoPlaying, startAutoPlay, stopAutoPlay } from '../reader/nav.js';
 import { initReaderTouch } from '../reader/touch.js';
 import { loadPrefs } from '../reader/prefs.js';
 import { initReaderFullscreen } from '../reader/fullscreen.js';
@@ -252,9 +254,9 @@ loadPrefs().then(function () {
   /* ===== 书名排序键(移植自 build-library.mjs sortKey/natCmp + 书名归一化) =====
      中文数字转阿拉伯补零; 去开头汉化组/作者方括号、语言标签、AI 标记后按核心书名排 */
 
-  /* ===== 分组维度(可多选): author/work/plat/rating/char ===== */
-  var GROUP_DIM_ORDER = ['author', 'work', 'plat', 'rating', 'char'];
-  var GROUP_DIM_LABEL = { author: '按作者', work: '按作品', plat: '按平台', rating: '按分级', char: '按角色' };
+  /* ===== 分组维度(可多选): author/work/series/plat/rating/char ===== */
+  var GROUP_DIM_ORDER = ['author', 'work', 'series', 'plat', 'rating', 'char'];
+  var GROUP_DIM_LABEL = { author: '按作者', work: '按作品', series: '按系列', plat: '按平台', rating: '按分级', char: '按角色' };
 
   // 书卡 tag 区: 最多 2 排, 超出折叠成 +N, 点 +N 展开全部
   // ── View Transitions: 把"分类/搜索/设置"引起的瞬间重排变成平滑过渡 ──
@@ -411,7 +413,7 @@ initShelfSelect({ DISK: DISK, COMICS: COMICS });
     window.__copyText = function (url) { try { copyText(url); } catch (e) {} };
     initShelfRender(Object.assign({},
       {COMICS: COMICS, GROUP_DIM_LABEL: GROUP_DIM_LABEL, GROUP_DIM_ORDER: GROUP_DIM_ORDER, SORT_ITEMS: SORT_ITEMS, VTID: VTID, elAlbumBar: elAlbumBar, elCatTabs: elCatTabs, elSearch: elSearch, elStat: elStat},
-      {authorCtx: authorCtx, authorGroups: authorGroups, authorKey: authorKey, authorOf: authorOf, bookCmp: bookCmp, buildSearchHay: buildSearchHay, clampTags: clampTags, countIn: countIn, coverPage: coverPage, cur: cur, deleteMany: deleteMany, entryOf: entryOf, extractCardColor: extractCardColor, fillCtx: fillCtx, flyOpenComic: flyOpenComic, groupLabelFor: groupLabelFor, inAlbum: inAlbum, libEntry: libEntry, libSave: libSave, makeDraggable: makeDraggable, makeGroupDrop: makeGroupDrop, manageCat: manageCat, manifestOf: manifestOf, meta: meta, platformOf: platformOf, prog: prog, renderBookmarks: renderBookmarks, selHas: selHas, selRange: selRange, selToggle: selToggle, showCtx: showCtx, thumbOf: thumbOf, toggleFav: toggleFav, totalPages: totalPages, unitP: unitP, unitQ: unitQ, updateFilterBadge: updateFilterBadge, visibleDirs: visibleDirs, vtWrap: vtWrap}
+      {authorCtx: authorCtx, authorGroups: authorGroups, authorKey: authorKey, authorOf: authorOf, bookCmp: bookCmp, buildSearchHay: buildSearchHay, clampTags: clampTags, countIn: countIn, coverPage: coverPage, cur: cur, deleteMany: deleteMany, entryOf: entryOf, extractCardColor: extractCardColor, fillCtx: fillCtx, flyOpenComic: flyOpenComic, groupLabelFor: groupLabelFor, inAlbum: inAlbum, libEntry: libEntry, libSave: libSave, makeDraggable: makeDraggable, makeGroupDrop: makeGroupDrop, manageCat: manageCat, manifestOf: manifestOf, meta: meta, platformOf: platformOf, prog: prog, renderBookmarks: renderBookmarks, selHas: selHas, selRange: selRange, selToggle: selToggle, seriesVolOf: seriesVolOf, showCtx: showCtx, thumbOf: thumbOf, toggleFav: toggleFav, totalPages: totalPages, unitP: unitP, unitQ: unitQ, updateFilterBadge: updateFilterBadge, visibleDirs: visibleDirs, vtWrap: vtWrap}
     ));
     // 把 core 里的这些东西交给下载域(它按同名接住; 会被重新赋值的几个由它自己持有)
     initDownload({
@@ -554,7 +556,15 @@ initShelfSelect({ DISK: DISK, COMICS: COMICS });
 
   // 鼠标侧键: 后退(3)=返回书架, 前进(4)=回到刚才那本书; 顺便屏蔽浏览器历史后退
   (function () {
-    document.addEventListener("mousedown", function (ev) { if (ev.button === 3 || ev.button === 4) ev.preventDefault(); }, true);
+    // 按下侧键那一刻"自动阅读是否开着"——用它决定这一下是开还是关。
+    // 不能到 mouseup 再查: 有的环境先派 pointerdown, 自动阅读已经被"有人介入就停"关掉了,
+    // 那样第二次按前进会被误判成"没开"又开起来, 永远退不掉。
+    var sideAuto0 = false;
+    document.addEventListener("mousedown", function (ev) {
+      if (ev.button !== 3 && ev.button !== 4) return;
+      ev.preventDefault();
+      sideAuto0 = isAutoPlaying();
+    }, true);
     document.addEventListener("auxclick", function (ev) { if (ev.button === 3 || ev.button === 4) ev.preventDefault(); }, true);
     document.addEventListener("mouseup", function (ev) {
       if (ev.button !== 3 && ev.button !== 4) return;
@@ -563,13 +573,26 @@ initShelfSelect({ DISK: DISK, COMICS: COMICS });
       var inReader = elReader && !elReader.classList.contains("hide");
       var inHistory = (function(){ var h = document.getElementById('history'); return h && !h.classList.contains('hide'); })();
       if (ev.button === 3) {
-        if (inReader) { flyCloseComic(); return; }
+        if (inReader) {
+          // 自动阅读开着时, 后退第一下只停自动、不退书架; 停了之后再按才是原来的"退出阅读器"
+          if (sideAuto0) { stopAutoPlay(); hint("自动阅读已关闭；再按一次后退就退出到书架"); return; }
+          flyCloseComic(); return;
+        }
         if (inHistory) { closeHistory(); return; }
         if (S.collection) { window.__exitCollection(); return; }   // 合集主页
         // 书架：搜索框里有词（点了卡片上的标签/作者进来的）→ 等同于点左上角的 ✕，
         // 清空筛选并回到点击前那一屏。分类筛选（不填搜索框、没有 ✕）不在这里处理。
         var qc = document.getElementById("btn-qclear");
         if (elSearch && elSearch.value && qc) { qc.click(); return; }
+        return;
+      }
+      if (inReader) {
+        // 前进键在阅读器里 = 自动阅读开关(和工具栏「自动翻页」是同一套):
+        // 第一下开启, 第二下(再按一次)退出; 退出那一下不会多翻一页。
+        if (sideAuto0) { stopAutoPlay(); return; }
+        var ivA = (typeof S.autoplay === "number" && S.autoplay >= 1) ? S.autoplay : 3;   // 没设过间隔就按 3 秒
+        startAutoPlay(ivA);
+        if (isAutoPlaying()) hint("自动阅读已开启（每 " + ivA + " 秒翻一页）；再按一次前进就退出，按后退也会停");
         return;
       }
       if (S.collection) return;   // 合集主页里前进键不做"重开上一本"

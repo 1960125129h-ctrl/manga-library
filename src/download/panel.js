@@ -99,7 +99,7 @@ export function openDownload(tab) {
     // 浏览器标签: 收下当前页(解析成功就关掉那个标签) / 列出开着的标签 / 刷新状态
     function buildBrowserPane(box, presetUrl, onResolved) {
       var sub = document.createElement("div"); sub.className = "sub";
-      sub.textContent = "从浏览器收下作品页：收下即解析（标题/页数/封面），解析成功就顺手关掉那个标签。";
+      sub.textContent = "从浏览器收下作品页：收下即解析（标题/页数/封面），解析成功就顺手关掉那个标签。抖音 / 小红书也走这条道，只认单条作品页（主页这类容器页不收）。";
       box.appendChild(sub);
       var stat = document.createElement("div"); stat.className = "sub"; stat.style.marginTop = "8px";
       stat.textContent = "正在读浏览器标签…"; box.appendChild(stat);
@@ -115,10 +115,14 @@ export function openDownload(tab) {
           Promise.resolve(DISK.dlResolve(t.url)).then(function (rr) {
             if (!rr || !rr.ok) { stat.textContent = "解析失败，标签保留：" + ((rr && rr.msg) || ""); return; }
             var pg = (rr.pagePreview && rr.pagePreview.pages && rr.pagePreview.pages[0]) || null;
-            var im = t.url.match(/\/(?:g|artworks)\/(\d+)/);
+            // 抖音作品、小红书笔记没有 EH/pixiv 那种 /g//artworks/ 段，各取自己的作品 id（只用于显示和去重）
+            var im = t.url.match(/\/(?:g|artworks)\/(\d+)/) ||
+                     t.url.match(/\/(?:note|video)\/(\d{6,})/) || t.url.match(/[?&]modal_id=(\d{6,})/) ||
+                     t.url.match(/\/(?:explore|discovery\/item|note)\/([0-9a-z]{16,})/i) || t.url.match(/[?&]noteId=([0-9a-z]{16,})/i);
             var item = {
               // 标题兜底：解析失败 + 标签标题也空时，用 url 里的 id，别落成"(未命名)"
-              title: rr.title || (String(t.title || '').trim()) || (im && im[1] ? 'EH ' + im[1] : t.url), url: t.url, id: im ? im[1] : "",
+              title: rr.title || (String(t.title || '').trim()) || (im && im[1] ? (/(^|\.|\/\/)(douyin|iesdouyin|xiaohongshu|xhslink)\.com\//i.test(t.url) ? im[1] : 'EH ' + im[1]) : t.url),
+              url: t.url, id: im ? im[1] : "",
               thumb: rr.cover || (pg && pg.thumb) || "", extra: rr.status || ""
             };
             if (pg) { item.cl = (typeof pg.cl === "number") ? pg.cl : null; item.ct = pg.ct || 0; item.cw = pg.cw || 0; item.ch = pg.ch || 0; }
@@ -154,7 +158,7 @@ mk("列出开着的标签", "把浏览器里开着的作品页一次性收进待
       mk("刷新状态", "重新读一次浏览器标签（看连上没、有多少作品页）", function () { refresh(); });
       box.appendChild(row);
       var tip = document.createElement("div"); tip.className = "sub";
-      tip.textContent = "注意：pixiv 作者主页 / EH tag 这类「容器页」标签不在这里收（它们会展开成上百本），请用「通用链接」粘贴。";
+      tip.textContent = "注意：pixiv 作者主页 / EH tag / 抖音·小红书的主页这类「容器页」标签不在这里收（它们会展开成上百本），请用「通用链接」粘贴。";
       box.appendChild(tip);
       if (presetUrl) {
         var listBox = document.createElement("div");
@@ -376,6 +380,8 @@ export function buildGeneralPane(box, presetUrl, onResolved) {
       if (!url) { hint("请填写漫画地址"); return; }
       go.disabled = true; go.textContent = "解析中…";
       st.style.display = "block"; st.textContent = "正在解析地址…";
+      // 解析要跑几十秒到几分钟(浏览器标签批量收集), 主进程会把进度行发过来, 不显示就像卡死
+      if (DISK.onResolveLog) { try { DISK.onResolveLog(function (msg) { if (msg) st.textContent = String(msg); }); } catch (e) {} }
       if (rc && rc.checked && DISK.clearSiteCache) {
         try { var cr = await DISK.clearSiteCache(url); st.textContent = "已清掉旧缓存，重新获取…" + (cr && cr.removed ? ("（" + cr.removed + " 项）") : ""); } catch (e) {}
       }

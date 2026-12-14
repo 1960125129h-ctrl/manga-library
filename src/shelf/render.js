@@ -31,7 +31,7 @@ import { SEL, SEARCH_HAY, BOOKTIMES, justDraggedUntil, CARD_CACHE, dragCat, incC
 
 let COMICS, GROUP_DIM_LABEL, GROUP_DIM_ORDER, SORT_ITEMS, VTID, elAlbumBar, elCatTabs, elSearch, elStat, e2, f, raws, s;
 
-let authorCtx, authorGroups, authorKey, authorOf, bookCmp, buildSearchHay, clampTags, countIn, coverPage, cur, deleteMany, entryOf, extractCardColor, fillCtx, flyOpenComic, groupLabelFor, inAlbum, libEntry, libSave, makeDraggable, makeGroupDrop, manageCat, manifestOf, meta, platformOf, prog, renderBookmarks, selHas, selRange, selToggle, showCtx, thumbOf, toggleFav, totalPages, unitP, unitQ, updateFilterBadge, visibleDirs, vtWrap;
+let authorCtx, authorGroups, authorKey, authorOf, bookCmp, buildSearchHay, clampTags, countIn, coverPage, cur, deleteMany, entryOf, extractCardColor, fillCtx, flyOpenComic, groupLabelFor, inAlbum, libEntry, libSave, makeDraggable, makeGroupDrop, manageCat, manifestOf, meta, platformOf, prog, renderBookmarks, selHas, selRange, selToggle, showCtx, seriesVolOf, thumbOf, toggleFav, totalPages, unitP, unitQ, updateFilterBadge, visibleDirs, vtWrap;
 
 
 
@@ -74,6 +74,7 @@ export function initShelfRender(c) {
   libSave = o.libSave;
   makeDraggable = o.makeDraggable;
   makeGroupDrop = o.makeGroupDrop;
+  seriesVolOf = o.seriesVolOf;
   manageCat = o.manageCat;
   manifestOf = o.manifestOf;
   meta = o.meta;
@@ -200,6 +201,45 @@ export function renderShelfNow() {
   var dims = (S.groups && S.groups.length) ? S.groups.slice().filter(function (d) { return GROUP_DIM_LABEL[d]; }) : [];
   dims.sort(function (a, b) { return GROUP_DIM_ORDER.indexOf(a) - GROUP_DIM_ORDER.indexOf(b); });
   var GROUP_MODE = dims.length ? dims[0] : "";
+  // 选了「按系列」: 整张列表按 (各维分组名 → 卷号) 重排一次。
+  // 不加这段, 组内顺序会继承 S.sort(最近阅读/入库时间), 同一部单行本的 1、2、10 会被阅读时间打散;
+  // 组与组的先后也靠这里定, 不跟着时间跑。卷号 0 = 没写卷号的那本, 排系列最前。
+  // 只有 1 本的那些系列折叠进「未成系列」: 实测这个库 1578 本里有 1552 个"系列"只有一本,
+  // 全摊开就是 1500 多个分组头, 既难看又卡; 同一核心 ≥2 本才单独成组。
+  if (dims.length && dims.indexOf('series') >= 0) {
+    var _scount = new Map();
+    for (var _si = 0; _si < list.length; _si++) {
+      var _sl = String(groupLabelFor(list[_si].dir, 'series') || '');
+      _scount.set(_sl, (_scount.get(_sl) || 0) + 1);
+    }
+    var _lab = new Map(), _vidx = new Map();
+    var _labOf = function (dd) {
+      var v = _lab.get(dd);
+      if (!v) {
+        v = dims.map(function (d) {
+          var s = String(groupLabelFor(dd, d) || '');
+          if (d === 'series' && _scount.get(s) === 1) s = '未成系列';
+          return s;
+        });
+        _lab.set(dd, v);
+      }
+      return v;
+    };
+    var _volOf = function (dd) {
+      if (_vidx.has(dd)) return _vidx.get(dd);
+      var v = seriesVolOf(dd); _vidx.set(dd, v); return v;
+    };
+    list.sort(function (a, b) {
+      var la = _labOf(a.dir), lb = _labOf(b.dir), i, c;
+      for (i = 0; i < la.length; i++) {
+        c = la[i].localeCompare(lb[i], 'zh', { numeric: true, sensitivity: 'base' });
+        if (c) return c;
+      }
+      var va = _volOf(a.dir), vb = _volOf(b.dir);
+      if (va !== vb) return va - vb;
+      return bookCmp(a, b);
+    });
+  }
   elGrid.classList.toggle("grouped", !!dims.length);
   elGrid.classList.toggle("h", !!SET.cardH);
   // 可视区外先用占位, 滚到再建真实卡片(降低手机端初始 DOM / 图片压力)
@@ -259,13 +299,21 @@ export function renderShelfNow() {
     var gmap = {};
     for (var gi = 0; gi < list.length; gi++) {
       var cdir = list[gi].dir;
-      var an = dims.map(function (d) { return groupLabelFor(cdir, d); }).join(" / ");
+      var an = dims.map(function (d) {
+        var s = String(groupLabelFor(cdir, d) || "");
+        if (d === "series" && _scount && _scount.get(s) === 1) s = "未成系列";   // 只有一本的系列折叠
+        return s;
+      }).join(" / ");
       (gmap[an] = gmap[an] || []).push(list[gi]);
     }
     var gkeys = Object.keys(gmap).sort(function (x, y) {
       var xLast = x.split(" / ").pop(), yLast = y.split(" / ").pop();
       if (xLast === "未标注") return 1;
       if (yLast === "未标注") return -1;
+      // 「未成系列」是兜底桶(这个库里 1000 多本都掉在里面), 永远压到最后,
+      // 否则它体量最大、按"书多的在前"会顶到最上面, 想看看成组的系列得先翻一千多本。
+      if (xLast === "未成系列") return 1;
+      if (yLast === "未成系列") return -1;
       var dx = gmap[x].length, dy = gmap[y].length;
       if (dx !== dy) return dy - dx;              // 书多的组在前
       return x.localeCompare(y, "zh", { numeric: true, sensitivity: "base" });

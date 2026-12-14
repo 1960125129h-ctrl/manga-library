@@ -94,6 +94,60 @@ export const READ = `(function(){
       walk(renderJson, 0);
     }
   } catch (e) {}
+  /* 2026-12 起抖音把页面数据挪到 RSC 流里了: 单条作品的完整数据在 self.__pace_f.push(...) 的
+     payload 中(aweme.detail.images), window._ROUTER_DATA 已经不存在。
+     不认这条路径的话, 打开作品页只能读到推荐流里别人的作品, 这条作品就成了「未命名」。 */
+  try {
+    // 只认「就是这一条作品」的 payload: 页面上还有推荐流/相关推荐的 RSC 数据,
+    // 拿错了就会把别人的作品当成本书(之前「解析出来是别人主页」就是这么来的)
+    // 注意: READ 是模板字符串, 里面写正则的 \\d 会被提前吃掉一层转义,
+    // 所以这里用纯字符串取 id, 不写正则字面量(踩过: 页面报 Unexpected token 'var')
+    var wantId = '';
+    var href0 = String(location.href);
+    var kk = href0.indexOf('/note/');
+    if (kk < 0) kk = href0.indexOf('/video/');
+    if (kk >= 0) { var tail0 = href0.slice(kk + 6).split('?')[0].split('#')[0]; if (tail0 && !isNaN(Number(tail0)) && tail0.length >= 6) wantId = tail0; }
+    var scs = document.scripts;
+    for (var si = 0; si < scs.length; si++) {
+      var txt = String(scs[si].textContent || '');
+      if (txt.length < 20000 || txt.indexOf('awemeId') < 0) continue;
+      if (wantId && txt.indexOf(wantId) < 0) continue;
+      var p1 = txt.indexOf('[1,');
+      if (p1 < 0) continue;
+      var body = txt.slice(p1 + 3);
+      var e1 = body.lastIndexOf('])');
+      if (e1 > 0) body = body.slice(0, e1);
+      var s1 = null;
+      try { s1 = JSON.parse(body); } catch (e2) { continue; }
+      var i1 = String(s1).indexOf(':');
+      var arr1 = null;
+      try { arr1 = JSON.parse(String(s1).slice(i1 + 1)); } catch (e3) { continue; }
+      var pr0 = arr1[3] || {};
+      var aw0 = pr0.aweme || {};
+      var dd = aw0.detail || {};
+      var imgs1 = dd.images || dd.imageList || dd.image_list || [];
+      if (!imgs1.length) continue;
+      var ai = dd.authorInfo || dd.author || {};
+      var keep = [];
+      for (var ii = 0; ii < imgs1.length; ii++) {
+        var im0 = imgs1[ii] || {};
+        var us = im0.urlList || im0.url_list || [];
+        if (!us.length) continue;
+        var vv = (im0.video && im0.video.playAddr && (im0.video.playAddr.urlList || im0.video.playAddr.url_list)) || [];
+        keep.push({ url_list: us.slice(0, 4), video: vv.length ? { play_addr: { url_list: [vv[0]] } } : null });
+      }
+      if (!keep.length) continue;
+      items.push({
+        aweme_id: String(dd.awemeId || dd.aweme_id || ''),
+        desc: String(dd.desc || ''),
+        create_time: Number(dd.createTime || dd.create_time || 0),
+        aweme_type: 68,
+        author: { sec_uid: String(ai.secUid || ai.sec_uid || ''), nickname: String(ai.nickname || ai.nick_name || '') },
+        images: keep
+      });
+      break;
+    }
+  } catch (e) {}
 
   function scrollMetrics() {
     var win = window, doc = document.documentElement, body = document.body;
@@ -247,15 +301,24 @@ async function grab(url, rounds) {
       const now = await readPage(p);
       const cur = itemOf(url) || '';
       if (now && now.items && now.items.length && (!cur || now.items.some((x) => x.id === cur))) return now;
-      await p.send('Page.reload', {}).catch(() => {});
+      // 这个标签可能已经被你切到别的作品上了: reload 只会刷新"那个"页面, 永远等不到目标作品,
+      // 后面就会把页面上第一条作品当成这一本(书名/图全错)。所以先看地址, 漂了就导航回目标。
+      const here = itemOf((now && now.url) || '') || '';
+      if (cur && here && here !== cur) await p.send('Page.navigate', { url: url }).catch(() => {});
+      else await p.send('Page.reload', {}).catch(() => {});
     }
     let best = null, partial = null;
+    const want = itemOf(url) || '';
     for (let i = 0; i < 80; i++) {
       await sleep(250);
       const j = await readPage(p);
       if (j) {
         partial = j;
-        if (j.items && j.items.length) { best = j; break; }
+        if (j.items && j.items.length) {
+          best = j;
+          // 单条作品链接: 必须等到"这一条"的数据才收工, 否则会把推荐流里的第一条当成本书
+          if (!want || j.items.some((x) => x.id === want)) break;
+        }
       }
     }
     if (!best) {
@@ -330,6 +393,12 @@ async function grab(url, rounds) {
   } finally {
     if (mine) await closeTab(mine);   // 只关自己临时开出来的那一个
   }
+  // 单条作品链接: 页面数据里没有这一条, 说明读到的是推荐流/别的作品 —— 不许落盘。
+  // 以前会把这份错数据缓存 1 小时, 于是后面怎么改解析都读不回来(实测踩过)。
+  const wantId = itemOf(url) || '';
+  if (wantId && !((got && got.items) || []).some((x) => String(x.id) === wantId)) {
+    throw new Error('页面里没找到这条作品（id ' + wantId + '）：标签可能停在别的作品上，或页面没加载完。在浏览器里打开这条作品、刷新一下再解析。');
+  }
   CACHE = { url: url, at: Date.now(), rounds: rounds || 0, data: got };
   diskSave(url, got);   // 落盘给别的进程用（预览抓过，下载就不必再开浏览器）
   return got;
@@ -361,7 +430,15 @@ export async function resolve(url) {
   // 主页/收藏页地址本身没作品 id 时，别拿浏览器落地后冒出来的 modal_id 当依据 ——
   // 抖音刷着刷着会自己往地址栏挂 modal_id，照它取会把整页缩成一条。
   const one = itemOf(url) || ((collect || secOf(url)) ? '' : itemOf(got.url || ''));
-  const it = got.items.filter((x) => x.imgs && x.imgs.length).find((x) => one ? x.id === one : true) || got.items[0];
+  const pics = got.items.filter((x) => x.imgs && x.imgs.length);
+  let it = pics[0];
+  if (one) {
+    // 严格按 id 定位: 找不到就报错, 绝不回落到 items[0] —— 那是浏览器里"当前显示的另一条作品",
+    // 用户实测过: 解析自己的作品, 结果书名和图片都成了别人的。(以前的写法是 || got.items[0])
+    const hit = pics.find((x) => x.id === one);
+    if (!hit) throw new Error('页面里没找到这条作品（id ' + one + '）：标签可能停在别的作品上，或页面没加载完。在浏览器里打开这条作品、刷新一下再解析。');
+    it = hit;
+  }
   const nick = pickOwner(got, collect);
   if (!nick) throw new Error('没读出抖音昵称，可能是页面没加载出来或需要登录');
   // 提取作品文案里的 #话题 -> tags
@@ -391,10 +468,13 @@ export async function chapters(url) {
     ? ''
     : (secOf(url) || (got.items[0] && got.items[0].sec) || '');
   let list = got.items.filter((x) => x.imgs && x.imgs.length);          // 只要图文
-  // 定位到单条时，只有它确实是图文作品才收窄到它；modal_id 指的是视频（或被风控滤掉了）
-  // 就退回整页，别把整个收藏/主页判成"没找到图文作品"
-  if (one && list.some((x) => x.id === one)) list = list.filter((x) => x.id === one);
-  else if (sec) list = list.filter((x) => x.sec === sec);
+  // 单条作品链接只认这一条, 找不到就直接报错。
+  // 旧写法是 else if (sec) 回落到"页面上第一条作品的作者", 于是把别人主页的 9 条图文当成这一本。
+  if (one) {
+    const hit = list.find((x) => x.id === one);
+    if (!hit) throw new Error('页面里没找到这条作品（id ' + one + '）：标签可能停在别的作品上，或页面没加载完。在浏览器里打开这条作品、刷新一下再解析。');
+    list = [hit];
+  } else if (sec) list = list.filter((x) => x.sec === sec);
   if (!list.length) throw new Error('这个号里没找到图文作品（抖音图文才有图片，纯视频作品不下）');
   list.sort((a, b) => (b.t || 0) - (a.t || 0));
   const chaps = list.map((x, i) => ({

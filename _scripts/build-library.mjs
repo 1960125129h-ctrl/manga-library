@@ -8,10 +8,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execSync } from 'node:child_process';
+import { execSync, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { findPython } from './lib/python.mjs';
-import { loadTables, saveTables, learn, learnChars, refreshAliases, matchWT, isAI, ratingOf, loadAliasCache, MANGA_SITE_RE } from './tags.mjs';
+import { loadTables, saveTables, learn, learnChars, refreshAliases, matchWT, matchWTFast, prepareMatch, sanitizeAutoTable, candidates, isAI, ratingOf, loadAliasCache, MANGA_SITE_RE } from './tags.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -22,11 +22,36 @@ const EXT_ONLY = argv.includes('--ext-only');   // 只重扫外部目录(外部�
 // 是否统计每本书的体积。默认不算 —— 算它要给每个图片文件 stat 一次，
 // 实测 9 万个文件要 8.8 秒，占了整个重建时间的一半。
 const WITH_SIZES = argv.includes('--sizes');
+// --only 支持三种分隔：竖线 | 、换行、以及旧的逗号（兜底）。
+// 优先用竖线——书名里本来就带中文逗号（"我怎么可能成为你的恋人，不行不行！"），
+// 用逗号当分隔会把它劈成两本，导致那本根本没被重建。
+// 必须放在最上面声明：缩略图那一段要用它挑目录，之前放后面会撞上 const 的 TDZ。
+const _onlyRaw = String(arg('only', '') || '');
+const ONLY = (_onlyRaw.indexOf('|') >= 0 ? _onlyRaw.split('|') : (_onlyRaw.indexOf('\n') >= 0 ? _onlyRaw.split(/\r?\n/) : _onlyRaw.split(/[,，]/)))
+  .map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean);
 if (!LIB) { console.error('missing --lib'); process.exit(1); }
+// 分段计时(MANGA_PROF=1 时打印各阶段耗时), 不设环境变量时零开销
+let PROF_LAST = Date.now();
+function prof(label) { if (!process.env.MANGA_PROF) return; const n = Date.now(); console.log('[prof] ' + label + ' ' + (n - PROF_LAST) + 'ms'); PROF_LAST = n; }
+
+/* 原子写: 先写同目录临时文件再改名。
+   直接 writeFileSync 覆盖 4.8MB 的 _manifest.json 有几百毫秒是"文件已截断、内容还没写完"的窗口,
+   这段时间里正在读的进程(App 的重建、手机端 web、另一个构建)会读到半个 JSON。
+   改名是原子的, 读到的永远是完整的旧版或完整的新版。 */
+function writeFileAtomic(file, data) {
+  const tmp = file + '.tmp' + process.pid;
+  try {
+    fs.writeFileSync(tmp, data, 'utf8');
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (x) {}
+    throw e;
+  }
+}
 
 // 识别规则版本号: 每次改识别逻辑(tags.mjs 的正则/词典)就把这个字符串改一下,
 // 增量构建发现旧 manifest 的版本号对不上就自动退回全量重识别。
-const RECOG_VERSION = 'v3-20260914';
+const RECOG_VERSION = 'v4-20261214';
 
 // 作者别名表(UI 里"合并作者"写到这个文件, 每次构建都会重新套用)
 const ALIAS_FILE = path.join(LIB, '_scripts', 'author-alias.json');
@@ -44,10 +69,25 @@ try {
     // 找不到 Python 要**说出来**, 别静默跳过 —— 否则表现为"书架卡片没图", 排查半天
     console.log('  (缩略图跳过: 找不到 Python。装一个, 或设 MANGA_PY 指向 python.exe)');
   } else {
-    const out = execSync('"' + py + '" "' + script + '" "' + LIB + '" ' + THUMB_W, { encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
-    if (out.trim()) console.log('  ' + out.trim());
+    // --only 增量时只让脚本处理这几本: 它原来每次都要遍历全库 1500 多个目录(命中缓存也白跑 20 秒),
+    // 这是"下载一本 → 重建二十几秒"的最大单项开销。
+    const onlyDirs = ONLY.filter((d) => d && !d.startsWith('外部/'));
+    // 缩略图已经有的书不用再叫 Python 起来: 解释器+Pillow 加载本身就要 450ms,
+    // 而下载入库时封面多半没变(只多了一话), 这一段白等
+    const THUMBS = path.join(LIB, '_thumbs');
+    const hasThumb = (d) => fs.existsSync(path.join(THUMBS, crypto.createHash('sha1').update(d).digest('hex').slice(0, 16) + '-w' + String(THUMB_W) + '.webp'));
+    if (ONLY.length && !onlyDirs.length) {
+      // 只重建外部目录: 外部书的封面本来就不走 _thumbs, 跳过
+    } else if (onlyDirs.length && onlyDirs.every(hasThumb)) {
+      if (process.env.MANGA_PROF) console.log('[prof] 缩略图: 这几本已有缓存, 不启 Python');
+    } else {
+      const args = [script, LIB, String(THUMB_W)].concat(onlyDirs);
+      const out = execFileSync(py, args, { encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+      if (out.trim()) console.log('  ' + out.trim());
+    }
   }
 } catch (e) { console.log('  (缩略图更新失败: ' + String(e.message).slice(0, 80) + ')'); }
+prof('缩略图');
 
 // 卡片封面: _thumbs/<sha1(相对路径)[0:16]>.webp
 function coverOf(relDir) {
@@ -832,21 +872,19 @@ p('        <button class="b" id="brev" title="章节观看顺序：正序(旧→
   return L.join('\n');
 }
 
-/* 增量重建: --only "漫画/书名" (可多个, 逗号分隔) -> 只扫这些书, 其余从现有 书库.html 读回来
+/* 增量重建: --only "漫画/书名" (可多个) -> 只扫这些书, 其余从旧 manifest 读回来
    这样下载完一本书就只重建一本, 不再每次全库扫描 */
-// --only 支持三种分隔：竖线 | 、换行、以及旧的逗号（兜底）。
-// 优先用竖线——书名里本来就带中文逗号（"我怎么可能成为你的恋人，不行不行！"），
-// 用逗号当分隔会把它劈成两本，导致那本根本没被重建。
-const _onlyRaw = String(arg('only', '') || '');
-const ONLY = (_onlyRaw.indexOf('|') >= 0 ? _onlyRaw.split('|') : (_onlyRaw.indexOf('\n') >= 0 ? _onlyRaw.split(/\r?\n/) : _onlyRaw.split(/[,，]/)))
-  .map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean);
+let __oldManifestCache = null;
 function readOldManifest() {
+  // 4.7MB 的清单解析要 40ms 左右, 构建里会被问好几次(增量扫描 + 指纹复用), 解析一次就缓存
+  if (__oldManifestCache) return __oldManifestCache;
   // 优先读构建直接产出的数据文件(稳定格式), 不再从生成的 HTML 里正则抠
   try {
     const j = JSON.parse(fs.readFileSync(path.join(LIB, '_manifest.json'), 'utf8'));
-    if (j && Array.isArray(j.comics)) return { arr: j.comics, ver: j.recogVer || null };
+    if (j && Array.isArray(j.comics)) { __oldManifestCache = { arr: j.comics, ver: j.recogVer || null, sig: j.sig || '', learnSig: j.learnSig || '', hash: j.hash || '' }; return __oldManifestCache; }
   } catch (e) {}
-  return { arr: null, ver: null };   // 没有 _manifest.json 就是没有（不再从旧 书库.html 里抠数据）
+  __oldManifestCache = { arr: null, ver: null, sig: '', learnSig: '', hash: '' };   // 没有 _manifest.json 就是没有（不再从旧 书库.html 里抠数据）
+  return __oldManifestCache;
 }
 function incrementalScan(lib, only) {
   const old = readOldManifest();
@@ -894,7 +932,14 @@ if (ONLY.length) console.log('增量重建: 只处理 ' + ONLY.join(' , ') + '�
    目录结构和普通书一样: 子文件夹 = 一话, 里面的图片 = 页 */
 let extList = [];
 try { extList = JSON.parse(fs.readFileSync(path.join(LIB, '外部目录.json'), 'utf8')); } catch (e) { extList = []; }
-for (const e2 of (Array.isArray(extList) ? extList : [])) {
+/* 单本增量(下载入库)不会动外部目录: 旧 manifest 里已经有外部条目(增量扫描原样继承),
+   直接不重扫。外部图包有 1500 多页的, 重扫一遍要 150ms 左右, 而这条路一秒内跑好几次。 */
+const reuseExt = ONLY.length > 0 && !!readOldManifest().arr;
+if (reuseExt) {
+  const inherited = comics.filter((c) => c && c.ext).length;
+  if (inherited) console.log('外部目录: 沿用旧清单 ' + inherited + ' 本（下载入库不重扫外部图包）');
+}
+for (const e2 of (reuseExt ? [] : (Array.isArray(extList) ? extList : []))) {
   const nm = String(e2 && e2.name || '').trim();
   const p2 = String(e2 && e2.path || '').trim();
   if (!nm || !p2) continue;
@@ -904,6 +949,14 @@ for (const e2 of (Array.isArray(extList) ? extList : [])) {
   if (!c) { console.log('外部目录里没有图片: ' + abs); continue; }
   c.ext = true; c.extPath = abs;
   comics.push(c);
+}
+// 按目录去重(同一本只能出现一次), 顺手修掉历史上外部条目重复追加留下的脏数据;
+// 同一个 dir 出现两次时保留后出现的那个(重扫出来的比继承的新)
+{
+  const uniq = new Map();
+  for (const c of comics) uniq.set(String(c.dir), c);
+  if (uniq.size !== comics.length) console.log('去重: ' + (comics.length - uniq.size) + ' 条重复目录（历史遗留的重复外部条目）');
+  comics = Array.from(uniq.values());
 }
 comics.sort((a, b) => a.dir.localeCompare(b.dir, 'zh'));
 let totalCh = 0, totalPg = 0;
@@ -989,52 +1042,193 @@ for (const k of Object.keys(META_COMICS)) {
   }
 }
 const tables = loadTables(LIB);
+prof('读角色作品表');
+/* ---------- 自动区准入清洗(2026-12-14) ----------
+   自动学到的条目里混了大量小红书话题标签(#cos/#jk/#ootd)、杂志期号(COMIC LO 2025-04)、
+   页数标记(264 sheet)、颜文字、流水线词。它们能匹配上, 所以 prune 不会删, 最后真的挂到书上。
+   每次构建开头先做一次准入检查, 不合格的删掉; 去掉 # 后能和已有名字/别名对上的, 并成别名。 */
+const cleanedAuto = sanitizeAutoTable(tables);
+let tablesTouched = false;
+if (cleanedAuto.length) {
+  tablesTouched = true;
+  console.log('自动区清洗: 处理 ' + cleanedAuto.length + ' 条（删除或并成别名）');
+  for (const r of cleanedAuto.slice(0, 5)) console.log('  ' + r);
+  if (cleanedAuto.length > 5) console.log('  …其余 ' + (cleanedAuto.length - 5) + ' 条同理');
+  saveTables(LIB, tables);
+}
 const titles = comics.map((c) => c.dir + ' ' + ((META_COMICS[c.dir] && META_COMICS[c.dir].desc) || ''));
-const learned = learn(LIB, tables, titles, authorSet);
+/* ---------- 学习缓存 + 黑名单(2026-12-14) ----------
+   1) 候选抽取按文本哈希缓存: 1500 多本书的括号/书名号扫描每次重跑约 375ms, 文本没变就直接复用上次的候选。
+   2) 黑名单: prune 判过"没用"的词下次不再学。原来每次构建都会学了又删(实测每次 21 个),
+   表指纹一直变, 指纹复用永远失效, 而且日志里天天刷"自动学到作品 21 个"。 */
+const LC_FILE = path.join(HERE, 'cache-learn.json');
+const RESET_LC = argv.includes('--reset-learn-cache');   // 黑名单误杀真名时一键恢复: 清掉缓存重学
+if (RESET_LC) console.log('--reset-learn-cache: 丢弃学习缓存(候选 + 黑名单), 本轮全部重算');
+let LC = { cands: {}, black: {} };
+if (!RESET_LC) { try { LC = JSON.parse(fs.readFileSync(LC_FILE, 'utf8')) || LC; } catch (e) {} }
+LC.cands = LC.cands || {};
+/* 黑名单原来存字符串数组, 现在改成 { 词: 首次拉黑的时间戳 } —— 只有带时间才能做过期淘汰。
+   老格式直接迁移, 老条目按"现在"起算。 */
+if (Array.isArray(LC.black)) { const o = {}; for (const w of LC.black) if (w) o[String(w)] = Date.now(); LC.black = o; }
+else if (!LC.black || typeof LC.black !== 'object') LC.black = {};
+const BLACK_TTL = 180 * 86400000;    // 拉黑 180 天后自动放行(书名/表都可能变, 不能永久拉黑)
+const BLACK_MAX = 5000;              // 上限: 超了按进榜时间从旧到新淘汰
+const candsHash = (text) => crypto.createHash('sha1').update(RECOG_VERSION + '\u0000' + String(text)).digest('hex').slice(0, 16);
+function candsOf(text) {
+  // 键里掺上候选规则版本: 改了 badCandidate 的护栏之后, 旧缓存里的候选必须作废重算,
+  // 否则新护栏形同虚设(缓存里还存着改规则之前抽出来的 #cos/合法/水着)
+  const h = candsHash(text);
+  if (LC.cands[h]) return LC.cands[h];
+  const v = candidates(text, authorSet);
+  LC.cands[h] = v;
+  return v;
+}
+// 只在 TTL 内的拉黑词才生效
+const blackSet = new Set();
+{ const now0 = Date.now();
+  for (const w of Object.keys(LC.black)) if (now0 - (LC.black[w] || 0) < BLACK_TTL) blackSet.add(w); }
+const OLD_M = readOldManifest();
+prof('读旧清单');
+const learnSig = crypto.createHash('sha1').update(titles.join('\u0000')).digest('hex').slice(0, 16);
+const needLearn = tablesTouched || RESET_LC || learnSig !== (OLD_M.learnSig || '');
+let learned = [];
+if (needLearn) {
+  // 先只改内存不落盘: 等 pruneUnusedAutoWorks 判完"这些新词到底有没有用"再一次性写表
+  learned = learn(LIB, tables, titles, authorSet, { save: false, candsOf, black: blackSet });
+  prof('learn');
+}
+if (learned.length) tablesTouched = true;
 const allNames = tables.作品.map((w) => w.名).concat(tables.角色.map((c) => c.名));
 let fetched = 0;
 if (!argv.includes('--offline')) {
   try { fetched = await refreshAliases(HERE, allNames, 20, console.log); } catch (e) {}
 }
-const aliasCache = loadAliasCache(HERE);
+// 别名缓存只在构建里读一次(旧写法把它放在第二遍循环里, 1568 本书读了 1568 次, 实测 303ms)
+let aliasCache = loadAliasCache(HERE);
+let prep = prepareMatch(tables, aliasCache);   // 词条一次性编译成多模式自动机, 每本书只扫一遍文本
+prof('编译匹配器');
 if (learned.length) console.log('自动学到作品 ' + learned.length + ' 个: ' + learned.slice(0, 8).join(' / ') + (learned.length > 8 ? ' …' : ''));
-if (fetched) console.log('联网刷新别名 ' + fetched + ' 个（其余用本地表/缓存，离线也能跑）');
+if (fetched) { aliasCache = loadAliasCache(HERE); prep = prepareMatch(tables, aliasCache); console.log('联网刷新别名 ' + fetched + ' 个（其余用本地表/缓存，离线也能跑）'); }
+
+/* ---------- 指纹复用(2026-12-14) ----------
+   旧流程不管加了几本书, 每次都要把全库的 作品/角色/AI/分级 重算一遍(实测约 4.8 秒)。
+   这里给每本书记两个指纹: 文本指纹(fp: 目录+简介+标签)与表指纹(sig: 识别规则版本+表+别名缓存)。
+   两个都没变的书直接沿用上一份 manifest 里的 work/char/ai, 不参与匹配。 */
+const oldByDir = new Map();
+for (const c of (OLD_M.arr || [])) oldByDir.set(String(c.dir).replace(/\\/g, '/'), c);
+for (const c of (OLD_M.arr || [])) oldByDir.set(String(c.dir).replace(/\\/g, '/'), c);
+function textFp(text) { return crypto.createHash('sha1').update(String(text)).digest('hex').slice(0, 16); }
+function tableSigNow() {
+  return crypto.createHash('sha1').update(JSON.stringify([RECOG_VERSION, tables.作品, tables.角色, aliasCache])).digest('hex').slice(0, 12);
+}
+let sigNow = tableSigNow();
+prof('表指纹');
+const reuseAllowed = !REMATCH && !tablesTouched;
+const curFp = {};
+let reusedCount = 0;
 
 const wt = {};
 let aiCount = 0;
 for (const c of comics) {
   const m = META_COMICS[c.dir] || {};
   const text = [c.dir, m.desc || '', (m.tags || []).join(' ')].join(' ');
-  const r2 = matchWT(text, tables, aliasCache);
+  const fp = textFp(text);
+  curFp[c.dir] = fp;
+  if (reuseAllowed) {
+    const oldc = oldByDir.get(String(c.dir).replace(/\\/g, '/'));
+    if (oldc && oldc.fp === fp && oldc.sig === sigNow && typeof oldc.work === 'string') {
+      wt[c.dir] = { work: oldc.work, char: oldc.char, ai: !!oldc.ai };
+      if (oldc.ai) aiCount++;
+      reusedCount++;
+      continue;
+    }
+  }
+  const r2 = matchWTFast(text, prep);
   const ai = isAI(text);
   if (ai) aiCount++;
   wt[c.dir] = { work: r2.work, char: r2.char, ai: ai };
 }
+if (reusedCount) console.log('指纹复用: ' + reusedCount + ' 本沿用上次的识别结果, 只有 ' + (comics.length - reusedCount) + ' 本重新匹配');
 console.log('AI 生成的书 ' + aiCount + ' 本 | 识别到作品 ' + Object.keys(wt).filter((k) => wt[k].work).length + ' 本 | 识别到角色 ' + Object.keys(wt).filter((k) => wt[k].char).length + ' 本');
+prof('匹配第一遍');
+/* 空转判定: 增量构建且只重扫了 --only 的书, 若这几本的扫描结果(章节/体积/加入时间)与旧 manifest 完全一致,
+   整份 4.7MB 的 manifest 与 1.2MB 的 library.json 都不用重新拼装/重写。下载真正入库时章节必然变化, 走正常路径。 */
+let noop = ONLY.length > 0 && reusedCount === comics.length && !process.argv.includes('--html');
+if (noop) {
+  for (const c of comics) {
+    const o = oldByDir.get(String(c.dir).replace(/\\/g, '/'));
+    if (!o) { noop = false; break; }
+    if (JSON.stringify(c.chapters) !== JSON.stringify(o.chapters) || (c.size || 0) !== (o.size || 0)) { noop = false; break; }
+  }
+}
+prof('空转判定');
 // 自动学到的"作品"如果一本都没匹配上, 就是噪音(社团名/作者名/题材词/页数标记): 从表里删掉, 免得表越滚越脏
 function pruneUnusedAutoWorks(stage) {
   const used = new Set(Object.keys(wt).map((k) => wt[k].work).filter(Boolean));
   const before = tables.作品.length;
+  for (const w of tables.作品) { if (w.来源 === '自动' && !used.has(w.名)) blackSet.add(w.名); }   // 记进黑名单, 下次不再学
   tables.作品 = tables.作品.filter((w) => w.来源 !== '自动' || used.has(w.名));
   const n = before - tables.作品.length;
-  if (n > 0) { saveTables(LIB, tables); console.log('清理无用自动作品 ' + n + ' 个(' + stage + ')'); }
+  if (n > 0) { saveTables(LIB, tables); tablesTouched = true; console.log('清理无用自动作品 ' + n + ' 个(' + stage + ')'); }
   return n;
 }
-pruneUnusedAutoWorks('匹配后');
+// 没有任何新文本、表也没变、所有书都指纹命中: 学习/剪枝整套都可以跳过
+const skipPost = !needLearn && !tablesTouched && reusedCount === comics.length;
+if (!skipPost) { pruneUnusedAutoWorks('匹配后'); prof('清理无用自动作品'); }
 // 角色也自动学: 用"作品已识别"的书名里的反复出现的候选
-try {
+if (!skipPost) try {
   const bookList = comics.map((c) => ({ work: (wt[c.dir] && wt[c.dir].work) || '', text: c.dir + ' ' + ((META_COMICS[c.dir] && META_COMICS[c.dir].desc) || '') }));
-  const learnedCh = learnChars(LIB, tables, bookList, authorSet);
-  if (learnedCh.length) console.log('自动学到角色 ' + learnedCh.length + ' 个: ' + learnedCh.slice(0, 6).join(' | '));
-  // 学完重新匹配一遍, 让新角色立刻生效
-  for (const c of comics) {
-    const m2 = META_COMICS[c.dir] || {};
-    const t2 = [c.dir, m2.desc || '', (m2.tags || []).join(' ')].join(' ');
-    const r3 = matchWT(t2, tables, loadAliasCache(HERE));
-    wt[c.dir] = { work: r3.work, char: r3.char, ai: wt[c.dir] ? wt[c.dir].ai : isAI(t2) };
+  // 黑名单只拦"作品"学习, 不传给 learnChars: 一个词当作品读不到书, 不代表它不能是角色名
+  // (实测黑名单里 橋廣こう / Nicomi-chan / Obui 这类本来就是人名), 传进来会永久堵死角色学习。
+  const learnedCh = learnChars(LIB, tables, bookList, authorSet, { candsOf });
+  if (learnedCh.length) {
+    tablesTouched = true;
+    console.log('自动学到角色 ' + learnedCh.length + ' 个: ' + learnedCh.slice(0, 6).join(' | '));
+    // 学完只重匹配"文本里出现了新角色名"的书: 新角色不可能影响别的书,
+    // 旧写法把所有书都重跑一遍(实测 1.7 秒, 其中 303ms 是循环里 1568 次读别名缓存)。
+    prep = prepareMatch(tables, aliasCache);
+    const newNames = learnedCh.map((s) => String(s).split(' / ').pop().toLowerCase()).filter(Boolean);
+    let n2 = 0;
+    for (const c of comics) {
+      const m2 = META_COMICS[c.dir] || {};
+      const t2 = [c.dir, m2.desc || '', (m2.tags || []).join(' ')].join(' ');
+      const low = t2.toLowerCase();
+      let hit = false;
+      for (let ni = 0; ni < newNames.length; ni++) { if (newNames[ni] && low.indexOf(newNames[ni]) >= 0) { hit = true; break; } }
+      if (!hit) continue;
+      const r3 = matchWTFast(t2, prep);
+      wt[c.dir] = { work: r3.work, char: r3.char, ai: wt[c.dir] ? wt[c.dir].ai : isAI(t2) };
+      n2++;
+    }
+    console.log('  新角色只重匹配了 ' + n2 + ' 本（其余沿用上一轮结果）');
   }
 } catch (e) { console.log('角色学习跳过: ' + e.message); }
-pruneUnusedAutoWorks('角色学习后');
+if (!skipPost) { pruneUnusedAutoWorks('角色学习后'); prof('角色学习+剪枝'); }
+// 这一轮对表的所有改动(清洗/学到/剪枝)最后一次性落盘, 不再边算边写
+if (tablesTouched) { saveTables(LIB, tables); sigNow = tableSigNow(); }
+// 学习缓存(候选 + 黑名单)也落盘: 下次构建直接命中, 不再重跑正则扫描
+try {
+  const nowTs = Date.now();
+  /* (1) 黑名单回写: prune 这一轮往 blackSet 里加的词原来从没写回 LC.black, 每次落盘都是空数组,
+         等于黑名单一直没生效 —— 书库文本一变就重新学一遍噪音。 */
+  for (const w of blackSet) if (!LC.black[w]) LC.black[w] = nowTs;
+  /* (2) 黑名单瘦身: 过 TTL 的丢掉, 超上限的按进榜时间从旧到新淘汰 */
+  const keep = Object.keys(LC.black).filter((w) => blackSet.has(w) && nowTs - (LC.black[w] || 0) < BLACK_TTL)
+    .map((w) => [w, LC.black[w]]).sort((a, b) => b[1] - a[1]).slice(0, BLACK_MAX);
+  LC.black = {}; for (const [w, t] of keep) LC.black[w] = t;
+  /* (3) 死键回收: cands 的键是"规则版本 + 文本"的哈希, 规则一升级(或书被删)旧键就永远查不到了,
+         实测 3154 条里一半是死键。这里按当前这批书的文本重建一遍, 只留还有用的。 */
+  const beforeC = Object.keys(LC.cands).length;
+  const live = {};
+  for (const t of titles) { const h = candsHash(t); if (LC.cands[h]) live[h] = LC.cands[h]; }
+  LC.cands = live;
+  const dropped = beforeC - Object.keys(live).length;
+  fs.writeFileSync(LC_FILE + '.tmp', JSON.stringify(LC), 'utf8');
+  fs.renameSync(LC_FILE + '.tmp', LC_FILE);
+  if (process.env.MANGA_PROF || RESET_LC) {
+    console.log('学习缓存: 候选 ' + Object.keys(LC.cands).length + ' 条' + (dropped > 0 ? '（回收死键 ' + dropped + ' 条）' : '') + ' | 黑名单 ' + Object.keys(LC.black).length + ' 条');
+  }
+} catch (e) { console.log('写学习缓存失败: ' + e.message); }
 /* ---------- 分级: 18+ / 非18+ ----------
    H 站(禁漫/EH/nhentai)用"非H"正则判定, 命中才算非18+, 否则默认18+; 正经站一律非18+; 手动优先 */
 const rating = {};
@@ -1125,10 +1319,17 @@ try {
   for (const c of ['漫画', '18+']) if (META.categories.indexOf(c) < 0) META.categories.push(c);
   // 书身上挂的分类(平台名等)也要出现在库级分类表里, 否则顶栏那一行看不到它
   for (const cc of comics) for (const cat of (cc.categories || [])) if (META.categories.indexOf(cat) < 0) META.categories.push(cat);
-  fs.writeFileSync(path.join(LIB, 'library.json'), JSON.stringify(META, null, 2), 'utf8');
+  // 空转(这次没有任何实际变化)时连 1.2MB 的格式化都省掉
+  if (!noop) {
+    const libStr = JSON.stringify(META, null, 2);
+    let changed = true;
+    try { changed = fs.readFileSync(path.join(LIB, 'library.json'), 'utf8') !== libStr; } catch (e) {}
+    if (changed) writeFileAtomic(path.join(LIB, 'library.json'), libStr);
+  }
 } catch (e) { console.log('写 library.json 失败: ' + e.message); }
 
-const libComics = comics.map(c => ({
+prof('库级数据落盘');
+const libComics = noop ? null : comics.map(c => ({
   rating: rating[c.dir] || '',
   ratingAuto: (function () { const m5 = META_COMICS[c.dir] || {}; const st = (m5.source && (m5.source.site || m5.source.url)) || (c.ext ? 'external' : ''); return ratingOf(st, [c.dir, m5.desc || '', (m5.tags || []).join(' ')].join(' '), undefined); })(),
   ai: (META_COMICS[c.dir] && typeof META_COMICS[c.dir].ai === 'boolean') ? META_COMICS[c.dir].ai : !!(wt[c.dir] && wt[c.dir].ai),
@@ -1141,12 +1342,27 @@ const libComics = comics.map(c => ({
   // 外部引用的书: 前缀用绝对 file:// 地址, 阅读器直接读别处的图
   prefix: c.ext ? ('file:///' + c.extPath.split(path.sep).join('/') + '/') : c.dir + '/',   // 不预先编码: 交给阅读器的 enc() 统一编码(否则 % 会被二次编码)
   ext: !!c.ext, extPath: c.extPath || '',
+  // 指纹: 文本(目录+简介+标签)与识别表都没变 -> 下次构建直接沿用, 不再重算匹配
+  fp: curFp[c.dir] || '', sig: sigNow,
   size: c.size || 0,
   chapters: c.chapters,
   author: c.author, tags: c.tags, categories: c.categories, source: c.source, desc: c.desc, favorite: c.favorite
 }));
 // 书库数据落盘: 渲染层运行时来读(src/main.js -> 主进程 lib:manifest), 不再依赖构建期内联
-fs.writeFileSync(path.join(LIB, '_manifest.json'), JSON.stringify({ recogVer: RECOG_VERSION, builtAt: new Date().toISOString(), count: libComics.length, comics: libComics }), 'utf8');
+// 内容哈希没变就不重写 4.7MB(序列化 + 落盘约 400ms)。下载新书/章节变化一定会变哈希, 照常写。
+if (noop) {
+  if (process.env.MANGA_PROF) console.log('[prof] 空转: manifest / library.json 都不重写');
+} else {
+  const comicsJson = JSON.stringify(libComics);
+  const contentHash = crypto.createHash('sha1').update(comicsJson).digest('hex').slice(0, 12);
+  if (contentHash !== (OLD_M.hash || '')) {
+    const head = JSON.stringify({ recogVer: RECOG_VERSION, builtAt: new Date().toISOString(), count: libComics.length, sig: sigNow, learnSig: learnSig, hash: contentHash });
+    writeFileAtomic(path.join(LIB, '_manifest.json'), head.slice(0, -1) + ',"comics":' + comicsJson + '}');
+    prof('写 manifest');
+  } else if (process.env.MANGA_PROF) {
+    console.log('[prof] manifest 内容未变, 跳过写盘');
+  }
+}
 // 不再生成 书库.html：桌面应用读的是 _manifest.json，双击 html 看书的场景没人用，
 // 而这一步每次都要序列化 4MB 字符串，全量重建时是实打实的开销。
 // 需要时加 --html 参数单独产出。

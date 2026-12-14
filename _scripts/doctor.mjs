@@ -22,7 +22,8 @@ const dirs = fs.readdirSync(path.join(LIB, CAT), { withFileTypes: true }).filter
 const keys = Object.keys(lib.comics || {});
 say('书目录数', dirs.length + ' 本');
 say('library.json 条目', keys.length + ' 条');
-const orphan = keys.filter((k) => !fs.existsSync(path.join(LIB, k)));
+// 外部书的目录本来就在书库外面(外部目录.json 里登记), 用 "书库里有没有这个目录" 判会全部误报
+const orphan = keys.filter((k) => !/^外部\//.test(k) && !fs.existsSync(path.join(LIB, k)));
 const noEntry = dirs.filter((d) => !lib.comics[d]);
 say('孤儿条目(条目在、目录没了)', orphan.length ? orphan.join(' | ') : '无');
 say('缺条目的书(目录在、条目没了)', noEntry.length ? noEntry.slice(0, 12).join(' | ') + (noEntry.length > 12 ? ' …共' + noEntry.length : '') : '无');
@@ -39,16 +40,19 @@ for (const d of dirs) {
   let chs = 0, imgs = 0;
   const walk = (p2, depth) => {
     let ents = [];
-    try { ents = fs.readdirSync(p2, { withFileTypes: true }); } catch (x) { return; }
+    try { ents = fs.readdirSync(p2, { withFileTypes: true }); } catch (x) { return 0; }
     let here = 0;
     for (const en of ents) {
       if (en.name.charAt(0) === '.') continue;
       if (en.name.indexOf('__tmp_') === 0 || en.name.indexOf('__dy_') === 0 || en.name.indexOf('__rn') > 0 || en.name === '__m') junk.push(d + '/' + en.name);
-      if (en.isDirectory()) walk(path.join(p2, en.name), depth + 1);
+      if (en.isDirectory()) here += walk(path.join(p2, en.name), depth + 1);
       else if (/\.(jpg|jpeg|png|webp|gif)$/i.test(en.name)) { here++; imgs++; }
     }
+    // 按"整棵子树有没有图"判断: 以前只数当层, 像 漫画/All from Dal/Blue Archive/Yuuka/xx.jpg 这种
+    // 多套一层的结构会被误报成空话(实测虚报 70 多个)
     if (depth > 0 && here === 0) emptyCh.push(d + '/' + path.basename(p2));
     if (depth > 0) chs++;
+    return here;
   };
   walk(full, 0);
   if (mf && Object.keys(mf.ids || {}).length) metaOk++;

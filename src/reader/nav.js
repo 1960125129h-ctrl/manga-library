@@ -359,7 +359,7 @@ export function openThemeDialog() {
     apRg2.id = "apRgReader";
     apRg2.value = String((typeof S.autoplay === "number") ? S.autoplay : 0);
     apRg2.style.cssText = "flex:1 1 auto;min-width:80px";
-    apRg2.title = "横排模式点工具栏「自动翻页」后，按这个间隔往下翻一页；0 表示关闭";
+    apRg2.title = "自动翻页的间隔：点工具栏「自动翻页」或在阅读器里按鼠标前进键后，每隔这么多秒翻一页；0 表示关闭（按前进键时会先提示你设间隔）";
     var apVv2 = document.createElement("span");
     apVv2.className = "stat";
     apVv2.style.cssText = "font-size:12px;min-width:46px;text-align:right";
@@ -374,7 +374,7 @@ export function openThemeDialog() {
     box.appendChild(apRow2);
     var apHint2 = document.createElement("div");
     apHint2.className = "sub";
-    apHint2.textContent = "横排模式下点工具栏「自动翻页」按此间隔翻页，动作与按方向键相同；翻到最后一页自动停止。";
+    apHint2.textContent = "点工具栏「自动翻页」开始，或在阅读器里按鼠标前进键开始；按此间隔翻页（单页/长条/横排都行），翻到本话最后一页自动停止。自动阅读开着时按鼠标后退键只会停掉自动，不会退回书架；停了以后再按后退才退回书架。";
     apHint2.style.cssText = "margin:2px 0 0 74px";
     box.appendChild(apHint2);
 
@@ -733,10 +733,17 @@ export function startAutoPlay(sec) {
   S.autoplay = n;
   S.autoplayOn = true;
   autoTimer = setInterval(function () {
-    if (S.mode !== "hscroll" && S.mode !== "hspread") { stopAutoPlay(); return; }
-    var ok = false;
-    try { ok = stripJump(1); } catch (e) { ok = false; }
-    if (!ok) { stopAutoPlay(); hint("已经是最后一页，自动翻页已停止"); }
+    if (S.mode === "hscroll" || S.mode === "hspread") {
+      var ok = false;
+      try { ok = stripJump(1); } catch (e) { ok = false; }
+      if (!ok) { stopAutoPlay(); hint("已经是最后一页，自动翻页已停止"); }
+      return;
+    }
+    // 单页 / 长条也支持: 走 nextPage(); 到本话最后一页就停, 不自动连着跳下一话
+    var tot = 0;
+    try { tot = pages().length; } catch (e) {}
+    if (tot && S.pi >= tot - 1) { stopAutoPlay(); hint("已经是本话最后一页，自动翻页已停止"); return; }
+    try { nextPage(); } catch (e) {}
   }, n * 1000);
   syncAutoBtn();
 }

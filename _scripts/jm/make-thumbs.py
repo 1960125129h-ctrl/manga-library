@@ -4,6 +4,8 @@ Image.MAX_IMAGE_PIXELS = None
 
 LIB = sys.argv[1]
 W = int(sys.argv[2]) if len(sys.argv) > 2 else 200
+# 增量构建会带上要处理的相对目录(漫画/书名 ...); 不传就处理整库。
+ONLY = set(sys.argv[3:]) if len(sys.argv) > 3 else None
 IMGS = ('.webp', '.jpg', '.jpeg', '.png', '.gif')
 outdir = os.path.join(LIB, '_thumbs')
 os.makedirs(outdir, exist_ok=True)
@@ -25,6 +27,8 @@ for base in (os.path.join(LIB, '漫画'), LIB):
         rel = ('漫画/' + name) if base != LIB else name
         books.append((rel, p))
 books = list({rel: p for rel, p in books}.items())
+if ONLY:
+    books = [(rel, p) for rel, p in books if rel in ONLY]
 
 def make_thumb(rel, src, dst):
     """按 sha1(相对路径) 落一张 webp。调用方负责缓存判断。"""

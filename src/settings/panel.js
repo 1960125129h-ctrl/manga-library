@@ -580,6 +580,58 @@ export function openSettings() {
     applyCoverOpaque(coverChk.checked);
 
     // === 高级 tab ===
+    // 网络代理（原来只能去改 config.json 的 proxy 字段，界面上没入口）
+    var pxSep = document.createElement('div');
+    pxSep.style.cssText = 'border-top:1px solid var(--border);margin:14px 0 8px;padding-top:10px;font-weight:600';
+    pxSep.textContent = '网络代理';
+    pAdvanced.appendChild(pxSep);
+
+    var pxRow = document.createElement('div'); pxRow.style.cssText = 'display:flex;gap:8px;align-items:center;margin:6px 0';
+    var pxLbl = document.createElement('span'); pxLbl.textContent = '代理地址:';
+    var pxInput = document.createElement('input'); pxInput.type = 'text'; pxInput.placeholder = '127.0.0.1:7890';
+    pxInput.style.cssText = 'flex:1;padding:6px 8px;border:1px solid var(--border2);border-radius:6px;background:var(--surface2);color:var(--fg)';
+    var pxBtn = document.createElement('button'); pxBtn.className = 'btn ghost'; pxBtn.textContent = '保存并检测';
+    pxRow.appendChild(pxLbl); pxRow.appendChild(pxInput); pxRow.appendChild(pxBtn);
+    pAdvanced.appendChild(pxRow);
+
+    var pxStatus = document.createElement('div'); pxStatus.className = 'sub'; pxStatus.style.cssText = 'line-height:1.7';
+    pAdvanced.appendChild(pxStatus);
+
+    var pxHint = document.createElement('div'); pxHint.className = 'hint';
+    pxHint.textContent = '所有站点下载、浏览器标签、封面抓取都按这里走。填本机代理端口（例如 127.0.0.1:7890、7897），留空或填 off 走直连。保存后立刻探测一次：填的端口没人在监听时，会自动在常见端口和 Windows 系统代理里找一个能用的，下一次下载就用新值，不用重启应用。';
+    pAdvanced.appendChild(pxHint);
+
+    var PX_SRC_TEXT = { config: '设置里的地址', auto: '自动探测到的端口', system: 'Windows 系统代理', direct: '直连（没找到可用代理）' };
+    function showPx(st) {
+      var active = (st && st.active) ? st.active : '';
+      pxStatus.textContent = '当前实际使用：' + (active || '直连') + '（' + (PX_SRC_TEXT[(st && st.source) || ''] || (st && st.source) || '直连') + '）';
+    }
+    function refreshPx() {
+      if (!DISK || !DISK.proxyGet) {
+        pxInput.disabled = true; pxBtn.disabled = true;
+        pxStatus.textContent = '当前应用版本还没有代理设置接口，需要更新应用后才能在界面里改（接口加了就要发版）。';
+        return;
+      }
+      pxInput.disabled = false; pxBtn.disabled = false;
+      DISK.proxyGet().then(function (st) {
+        pxInput.value = (st && st.cfg) || '';
+        showPx(st);
+      }).catch(function () {});
+    }
+    pxBtn.onclick = async function () {
+      if (!DISK || !DISK.proxySet) return;
+      pxBtn.disabled = true; var pold = pxBtn.textContent; pxBtn.textContent = '检测中…';
+      var r = null;
+      try { r = await DISK.proxySet(pxInput.value.trim()); } catch (e) {}
+      pxBtn.disabled = false; pxBtn.textContent = pold;
+      if (!r || r.ok === false) { hint('保存失败：' + ((r && r.msg) || '未知错误')); return; }
+      if (typeof r.cfg === 'string') pxInput.value = r.cfg;
+      showPx(r);
+      if (!r.active) hint('已保存，但当前没有可用代理，走的是直连：nhentai、pixiv、X 这类站会连不上');
+      else hint('已保存，下一次下载就用 ' + r.active);
+    };
+    refreshPx();
+
     // 下载
     var dlSep = document.createElement('div');
     dlSep.style.cssText = 'border-top:1px solid var(--border);margin:14px 0 8px;padding-top:10px;font-weight:600';

@@ -41,6 +41,9 @@ contextBridge.exposeInMainWorld('mangaLib', {
   rescan: (opts) => ipcRenderer.invoke('lib:rescan', opts),
   getShowSize: () => ipcRenderer.invoke('set:getShowSize'),
   setShowSize: (v) => ipcRenderer.invoke('set:showSize', v),
+  /* 网络代理: 设置面板读取/保存, 保存后主进程立刻重新探活, 不用重启 */
+  proxyGet: () => ipcRenderer.invoke('proxy:get'),
+  proxySet: (v) => ipcRenderer.invoke('proxy:set', v),
   bookTimes: () => ipcRenderer.invoke('lib:bookTimes'),
   jmStart: (urls, browser, imgMode) => ipcRenderer.invoke('jm:start', urls, browser, imgMode),
   jmSetMode: (img) => ipcRenderer.invoke('jm:setMode', img),

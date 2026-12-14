@@ -27,6 +27,22 @@ async function api(path) {
 const titleOf = (j) => (j.title && (j.title.english || j.title.japanese || j.title.pretty)) || ('nhentai ' + j.id);
 const artistsOf = (j) => (j.tags || []).filter((t) => t.type === 'artist').map((t) => t.name).join(' / ');
 const extOf = (t) => (t === 'p' ? 'png' : t === 'g' ? 'gif' : t === 'w' ? 'webp' : 'jpg');
+// 实测 v2 API 的路径偶发双扩展名(galleries/4000406/cover.webp.webp), 服务器两种都能 200, 但归一化一份更好读
+const tidy = (s) => String(s || '').replace(/\.([a-z0-9]{2,5})\.\1$/i, '.$1');
+// 封面地址: 一律优先用 API 给的路径。旧代码按 j.images.cover.t 拼 cover.jpg,
+// 实测 t.nhentai.net/.../cover.jpg 已 404(nhentai 不再出 jpg 封面), 只有 .webp 在。
+const coverUrl = (mid, path) => {
+  const m = String(mid || ''), p = tidy(path).replace(/^\/+/, '');
+  if (!p) return 'https://t.nhentai.net/galleries/' + m + '/cover.webp';
+  return 'https://t.nhentai.net/' + (p.indexOf('galleries/') === 0 ? p : 'galleries/' + m + '/' + p);
+};
+const coverOf = (j) => {
+  const mid = String((j && j.media_id) || '');
+  const p = j && j.cover && j.cover.path;
+  if (p) return coverUrl(mid, p);
+  const t = j && j.images && j.images.cover && j.images.cover.t;   // 老接口形状, 留着兜底
+  return t ? 'https://t.nhentai.net/galleries/' + mid + '/cover.' + extOf(t) : coverUrl(mid, '');
+};
 export async function resolve(url) {
   const gid = galleryId(url);
   if (!gid) throw new Error('链接里没有 gallery id（形如 https://nhentai.net/g/123456/）');
@@ -34,7 +50,7 @@ export async function resolve(url) {
   return {
     title: titleOf(j),
     desc: [ ((j.tags || []).filter((t) => t.type === 'parody').map((t) => t.name).join(' / ')), ((j.tags || []).filter((t) => t.type === 'group').map((t) => t.name).join(' / ')) ].filter(Boolean).join('　'),
-    cover: 'https://t.nhentai.net/galleries/' + j.media_id + '/cover.' + (j.images && j.images.cover ? extOf(j.images.cover.t) : 'jpg'),
+    cover: coverOf(j),
     author: artistsOf(j),
     status: String(j.num_pages || 0) + ' 页'
   };
@@ -54,21 +70,27 @@ export async function pageList(gid) {
   const pages = Array.isArray(j.pages) ? j.pages : [];
   return pages.map(function (p, i) {
     const n = p.number || (i + 1);
-    const full = String(p.path || '').indexOf('galleries/') === 0 ? ('https://' + imgHost(n) + '/' + p.path) : '';
-    const th = String(p.thumbnail || '').indexOf('galleries/') === 0 ? ('https://t.nhentai.net/' + p.thumbnail) : '';
+    const path0 = tidy(p.path), thumb0 = tidy(p.thumbnail);
+    const full = String(path0 || '').indexOf('galleries/') === 0 ? ('https://' + imgHost(n) + '/' + path0) : '';
+    const th = String(thumb0 || '').indexOf('galleries/') === 0 ? ('https://t.nhentai.net/' + thumb0) : '';
     return { n: n, url: full, thumb: th, w: p.width || 0, h: p.height || 0, headers: hd };
   });
 }
 export async function search(kw, page) {
   const p = Math.max(1, parseInt(page || 1, 10) || 1);
   const j = await api('/api/v2/galleries?query=' + encodeURIComponent(String(kw || '')) + '&page=' + p);
-  return (j.result || []).map((g) => ({
-    title: titleOf(g),
-    author: (g.tags || []).filter((t) => t.type === 'artist').map((t) => t.name).join(' / '),
-    url: 'https://nhentai.net/g/' + g.id + '/',
-    cover: g.thumb && g.thumb.t ? ('https://t.nhentai.net/galleries/' + g.media_id + '/cover.' + extOf(g.thumb.t)) : '',
-    extra: String(g.num_pages || 0) + ' 页',
-  }));
+  // v2 的搜索条目和详情不是一套字段: 只有 english_title / japanese_title / thumbnail / num_pages, 没有 title 也没有 tags
+  return (j.result || []).map((g) => {
+    const mid = String(g.media_id || '');
+    const th = tidy(g.thumbnail);
+    return {
+      title: String(g.english_title || g.japanese_title || ('nhentai ' + g.id)),
+      author: '',   // 搜索结果不带作者, 进详情页才有
+      url: 'https://nhentai.net/g/' + g.id + '/',
+      cover: th ? coverUrl(mid, th.replace(/\/thumb\.([a-z0-9]+)$/i, '/cover.$1')) : coverUrl(mid, ''),
+      extra: String(g.num_pages || 0) + ' 页',
+    };
+  });
 }
 export async function images(chapter) {
   const gid = chapter.id;

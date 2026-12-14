@@ -1107,8 +1107,16 @@ export function cachePath(HERE) { return path.join(HERE, 'cache-alias.json'); }
 
 export function loadTables(LIB) {
   let t = null;
-  try { t = JSON.parse(fs.readFileSync(tablePath(LIB), 'utf8')); } catch (e) { t = null; }
-  if (!t || typeof t !== 'object') { t = JSON.parse(JSON.stringify(DEFAULT_TABLE)); try { fs.writeFileSync(tablePath(LIB), JSON.stringify(t, null, 2), 'utf8'); } catch (e) {} }
+  let raw = null;
+  try { raw = fs.readFileSync(tablePath(LIB), 'utf8'); } catch (e) { raw = null; }
+  try { t = raw ? JSON.parse(raw) : null; } catch (e) { t = null; }
+  if (!t || typeof t !== 'object') {
+    // 文件存在但内容读不出来: 先另存一份, 别让下面的写盘把手动维护的表直接覆盖掉
+    if (raw) {
+      try { fs.writeFileSync(tablePath(LIB) + '.bad-' + Date.now(), raw, 'utf8'); console.log('角色作品表解析失败, 已另存为 .bad-* 备份, 本次改用内置表'); } catch (x) {}
+    }
+    t = JSON.parse(JSON.stringify(DEFAULT_TABLE)); try { saveTables(LIB, t); } catch (e) {}
+  }
   if (!Array.isArray(t.作品)) t.作品 = [];
   if (!Array.isArray(t.角色)) t.角色 = [];
   // 内置表更新后要能自动并进来(否则老的表文件永远停在最初那几条)
@@ -1132,9 +1140,20 @@ export function loadTables(LIB) {
   if (added || pruned) { saveTables(LIB, t); }
   return t;
 }
-export function saveTables(LIB, t) { try { fs.writeFileSync(tablePath(LIB), JSON.stringify(t, null, 2), 'utf8'); } catch (e) {} }
+export function saveTables(LIB, t) {
+  /* 原子写: 先写临时文件再改名。角色作品表里存着用户手动维护的条目,
+     原来直接覆盖, 一旦写到一半被打断(另一个构建同时在跑/进程被关), 文件就成了半个 JSON;
+     下次 loadTables 解析失败会退回内置表并把它覆盖掉 —— 手动条目全部蒸发。 */
+  const p = tablePath(LIB), tmp = p + '.tmp' + process.pid;
+  try { fs.writeFileSync(tmp, JSON.stringify(t, null, 2), 'utf8'); fs.renameSync(tmp, p); }
+  catch (e) { try { fs.unlinkSync(tmp); } catch (x) {} }
+}
 export function loadAliasCache(HERE) { try { return JSON.parse(fs.readFileSync(cachePath(HERE), 'utf8')); } catch (e) { return {}; } }
-export function saveAliasCache(HERE, c) { try { fs.writeFileSync(cachePath(HERE), JSON.stringify(c, null, 2), 'utf8'); } catch (e) {} }
+export function saveAliasCache(HERE, c) {
+  const p = cachePath(HERE), tmp = p + '.tmp' + process.pid;
+  try { fs.writeFileSync(tmp, JSON.stringify(c, null, 2), 'utf8'); fs.renameSync(tmp, p); }
+  catch (e) { try { fs.unlinkSync(tmp); } catch (x) {} }
+}
 
 /* ---------- 分级(18+ / 非18+) ----------
    规则: 正经漫画站 -> 一律非 18+; H 站(禁漫/E-Hentai/nhentai 等) -> 用"非H/全年龄"正则匹配,
@@ -1172,6 +1191,9 @@ export function isAI(text) {
 
 /* 从书名里抽"作品"候选: 圆括号/方括号/#话题, 过滤停用词和作者名 */
 const norm2 = (s) => String(s || '').replace(/[\[\]()（）]/g, ' ').replace(/\s+/g, ' ').trim();
+/* 通用描述词/流水线词: 从书名括号里能抽出来、也能"匹配上", 但不是任何一部作品 */
+const GENERIC_WORDS = new Set(['合法', '水着', '水着姿', 'オリジナル', 'swimsuit', 'swimwear', 'ai translate',
+  'ai 翻译', 'ai翻译', '禁漫去碼', '禁漫去码', '中国翻訳', '中國翻譯', 'dl版', '数字版', 'decensored', '無修正', '无修正']);
 export function badCandidate(t, authorSet) {
   if (t.length < 2 || t.length > 24) return true;
   if (STOP.test(t)) return true;
@@ -1191,6 +1213,13 @@ export function badCandidate(t, authorSet) {
   if (/^#?[0-9A-Za-z]{14,}$/.test(t) && /\d/.test(t) && /[A-Za-z]/.test(t)) return true;     // 随机 hash/ID 串: #mdzLEBVz2J9T43DR5dpWRQ
   if (/^(?:ntr|nsfw|r-?18|fullsets?|all works?|storyline|re-?upload|reprint|unlimited|sample|preview|raws?|request|commission|collab|非纯爱)$/i.test(t)) return true;   // 题材/状态词
   if (/(?:paypal|zfb|alipay|wechat|wxpay|qqpay)/i.test(t)) return true;                    // 付款渠道: paypal/zfbwx
+  /* ---- 话题标签类护栏(2026-12-14): 表里 59 个自动作品曾有 50 个是这类东西 ---- */
+  if (/^\s*#/.test(t)) return true;                                                       // #cos / #jk / #inmyfeelings
+  if (/^\s*[#＃]?\s*\d+\s*(?:sheets?|pages?|pics?|p)\b/i.test(t)) return true;            // 264 sheet / 160 pages
+  if (/\b(?:vol|vol\.)\s*\d+\b/i.test(t) && /comic|magazine|アンソロジー/i.test(t)) return true;  // COMIC ルクセリア vol.08
+  if (/\bcomic\s+[\w\u3040-\u30ffー]+\s+\d{4}[- ]\d{2}\b/i.test(t)) return true;          // COMIC LO 2025-04
+  if (!/[\p{L}\p{N}]/u.test(t)) return true;                                              // 纯符号/颜文字 *¯︶¯*
+  if (GENERIC_WORDS.has(String(t).trim().toLowerCase())) return true;                     // 合法 / 水着 / オリジナル / AI Translate ...
   const n = norm2(t);
   for (const a of (authorSet || [])) {
     const s = norm2(a);
@@ -1214,16 +1243,22 @@ export function candidates(title, authorSet) {
   (s.match(/〈([^〉]{2,40})〉/g) || []).forEach((m) => push(m));
   (s.match(/【([^】]{2,40})】/g) || []).forEach((m) => push(m));
   (s.match(/「([^」]{2,40})」/g) || []).forEach((m) => push(m));
-  (s.match(/#([^\s#]{2,30})/g) || []).forEach((m) => push(m));
+  // 2026-12-14: 不再从 # 话题标签抽候选。小红书/抖音的 desc 里全是 #cos / #jk / #ootd 这类标签，
+  // 学进表以后会真的挂到书上（实测 #cos 挂了 17 本），是自动区污染的主要来源。
   return out;
 }
 
-/* 自动学习: 同一候选在库里出现 >=2 次 -> 写进表的"自动"区 */
-export function learn(LIB, tables, titles, authorSet) {
+/* 自动学习: 同一候选在库里出现 >=2 次 -> 写进表的"自动"区
+   opts.save === false 时只改内存里的 tables、不落盘 —— 构建流程要等 pruneUnusedAutoWorks
+   判完"这些新词到底有没有用"再一次性写, 免得学一批写一次、删一批又写一次。*/
+export function learn(LIB, tables, titles, authorSet, opts) {
+  const save = !(opts && opts.save === false);
+  const candsOf = (opts && typeof opts.candsOf === 'function') ? opts.candsOf : ((t) => candidates(t, authorSet));
+  const black = (opts && opts.black) || null;   // 被 prune 判过"没用"的词, 下次不再学(避免每次构建学了又删)
   const known = new Set();
   for (const w of tables.作品) { known.add(w.名); (w.别名 || []).forEach((a) => known.add(a)); }
   const cnt = {};
-  for (const t of titles) for (const c of candidates(t, authorSet)) cnt[c] = (cnt[c] || 0) + 1;
+  for (const t of titles) for (const c of candsOf(t)) { if (black && black.has(c)) continue; cnt[c] = (cnt[c] || 0) + 1; }
   const added = [];
   for (const k of Object.keys(cnt)) {
     if (cnt[k] < 2) continue;
@@ -1239,7 +1274,7 @@ export function learn(LIB, tables, titles, authorSet) {
     added.push(k);
     if (added.length >= 200) break;
   }
-  if (added.length) saveTables(LIB, tables);
+  if (added.length && save) saveTables(LIB, tables);
   return added;
 }
 
@@ -1364,7 +1399,9 @@ export function matchWT(text, tables, aliasCache) {
 }
 
 /* 角色自动学习: 对"作品已识别"的书, 从书名抽候选, 同一作品下出现 >=2 次 -> 认成该作品的角色 */
-export function learnChars(LIB, tables, books, authorSet) {
+export function learnChars(LIB, tables, books, authorSet, opts) {
+  const candsOf = (opts && typeof opts.candsOf === 'function') ? opts.candsOf : ((t) => candidates(t, authorSet));
+  const black = (opts && opts.black) || null;
   const have = new Set(tables.角色.map((c) => c.名));
   const workNames = new Set();
   for (const w of tables.作品) { workNames.add(w.名); (w.别名 || []).forEach((a) => workNames.add(a)); }
@@ -1378,7 +1415,7 @@ export function learnChars(LIB, tables, books, authorSet) {
     for (const b of books) {
       if (b.work) continue;
       emptyBooks.push(b);
-      for (const c of candidates(b.text, authorSet)) cnt[c] = (cnt[c] || 0) + 1;
+      for (const c of candsOf(b.text)) { if (black && black.has(c)) continue; cnt[c] = (cnt[c] || 0) + 1; }
     }
     for (const k of Object.keys(cnt)) {
       if (cnt[k] < 5 || workNames.has(k) || have.has(k)) continue;
@@ -1387,8 +1424,9 @@ export function learnChars(LIB, tables, books, authorSet) {
       have.add(k);
     }
     // 把新发现的作品回写到这些空 work 的书, 让后面按作品分组的角色学习能覆盖到
+    const prepEmpty = prepareMatch(tables, undefined);   // 多模式自动机, 比逐条 indexOf 快一个数量级
     for (const b of emptyBooks) {
-      const m = matchWT(b.text, tables, undefined);
+      const m = matchWTFast(b.text, prepEmpty);
       if (m.work) b.work = m.work;
     }
   }
@@ -1397,7 +1435,7 @@ export function learnChars(LIB, tables, books, authorSet) {
   const added = [];
   for (const wk of Object.keys(byWork)) {
     const cnt = {};
-    for (const b of byWork[wk]) for (const c of candidates(b.text, authorSet)) cnt[c] = (cnt[c] || 0) + 1;
+    for (const b of byWork[wk]) for (const c of candsOf(b.text)) { if (black && black.has(c)) continue; cnt[c] = (cnt[c] || 0) + 1; }
     for (const k of Object.keys(cnt)) {
       if (cnt[k] < 3 || have.has(k) || k === wk || workNames.has(k)) continue;   // 出现>=3次, 且不能是已知作品名
       // 与已知作品名/别名互为子串的不算角色(プリンセスコネクト!Re_Dive 是作品全名, 不是角色)
@@ -1411,4 +1449,194 @@ export function learnChars(LIB, tables, books, authorSet) {
   }
   if (added.length) saveTables(LIB, tables);
   return added;
+}
+
+/* ---------- 多模式匹配器(2026-12-14) ----------
+   原 matchWT 的写法是「每本书 × 每个词条 × 每个别名 各做一次 indexOf」：
+   1568 本 × 约 1100 词条，一次全量要 1.1 秒（实测），构建里还要跑两遍。
+   这里把词条一次性编译成 Aho-Corasick 自动机，每本书只扫一遍文本。
+   命中规则完全沿用原实现：1-2 字纯假名跳过、短英文要词边界、别名越长越可信、
+   同分时手动/内置优先、有上下文作品时角色只认该作品。
+   等价性由 jm/verify/verify-match-equivalence.mjs 对拍（新旧实现逐书比对必须零差异）。 */
+function normalizeMatchText(text) {
+  const raw = String(text || '').toLowerCase()
+    .replace(/https?:\/\/\S+|www\.\S+/gi, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/(?:^\s*\([^)]*\)\s*)+/g, ' ');
+  return raw.replace(/\b\w+\.(io|jp|com|net|org|cn|cc|co|tv|me|app|dev|xyz|info|biz|ru|de|fr|uk|us)\b/gi, ' ');
+}
+
+export function prepareMatch(tables, aliasCache) {
+  const works = (tables && tables['作品']) || [];
+  const chars = (tables && tables['角色']) || [];
+  const pats = [];
+  const seen = new Set();
+  const push = (s0, kind, idx, ctx) => {
+    const t = String(s0 || '').toLowerCase();
+    if (t.length < 2) return;
+    if (!ctx && t.length <= 2 && /^[ぁ-んァ-ヶー]+$/.test(t)) return;   // 原逻辑: 1-2 字纯假名不做子串匹配
+    const boundary = !ctx && /^[a-z][a-z0-9' -]*$/.test(t) && t.replace(/[^a-z]/g, '').length <= 5;
+    const shortJp = /^[ぁ-んァ-ヶー]+$/.test(t) && t.length <= 3;
+    const key = kind + '\u0001' + idx + '\u0001' + (ctx ? 'c' : 's') + '\u0001' + t;
+    if (seen.has(key)) return;
+    seen.add(key);
+    pats.push({ s: t, kind, idx, ctx: !!ctx, boundary, shortJp });
+  };
+  for (let i = 0; i < works.length; i++) {
+    const w = works[i];
+    // 原实现的上下文判定用的是「作品名 + 手动别名」(不含联网别名缓存), 这里保持一致,
+    // 否则别名命中的作品(如 mushoku tensei → 无职转生)不算上下文, 角色会被整体筛掉。
+    push(w['名'], 'w', i, true);
+    (w['别名'] || []).forEach((a) => push(a, 'w', i, true));
+    ((aliasCache && aliasCache[w['名']]) || []).forEach((a) => push(a, 'w', i, false));
+  }
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i];
+    push(c['名'], 'c', i, false);
+    (c['别名'] || []).forEach((a) => push(a, 'c', i, false));
+    ((aliasCache && aliasCache[c['名']]) || []).forEach((a) => push(a, 'c', i, false));
+  }
+  const root = { next: new Map(), fail: null, out: null };
+  for (let pi = 0; pi < pats.length; pi++) {
+    const p = pats[pi];
+    let node = root;
+    for (let i = 0; i < p.s.length; i++) {
+      const ch = p.s[i];
+      let nx = node.next.get(ch);
+      if (!nx) { nx = { next: new Map(), fail: null, out: null }; node.next.set(ch, nx); }
+      node = nx;
+    }
+    (node.out || (node.out = [])).push(pi);
+  }
+  root.fail = root;
+  const q = [];
+  for (const [, nx] of root.next) { nx.fail = root; q.push(nx); }
+  let qi = 0;
+  while (qi < q.length) {
+    const node = q[qi++];
+    for (const [ch, nx] of node.next) {
+      let f = node.fail;
+      while (f !== root && !f.next.get(ch)) f = f.fail;
+      const cand = f.next.get(ch);
+      nx.fail = (cand && cand !== nx) ? cand : root;
+      q.push(nx);
+    }
+  }
+  return { works, chars, pats, root };
+}
+
+export function matchWTFast(text, prep) {
+  const s = normalizeMatchText(text);
+  if (!s || !s.trim()) return { work: '', char: '' };
+  const works = prep.works, chars = prep.chars, pats = prep.pats, root = prep.root;
+  const wScore = new Int32Array(works.length);
+  const cScore = new Int32Array(chars.length);
+  const cLong = new Uint8Array(chars.length);
+  const ctxFlag = new Uint8Array(works.length);
+  let node = root;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    while (node !== root && !node.next.get(ch)) node = node.fail;
+    const nx = node.next.get(ch);
+    node = nx || root;
+    let t = node;
+    while (t && t !== root) {
+      if (t.out) {
+        for (let oi = 0; oi < t.out.length; oi++) {
+          const p = pats[t.out[oi]];
+          const st = i - p.s.length + 1;
+          if (st < 0) continue;
+          if (p.boundary) {
+            const b = st > 0 ? s[st - 1] : '';
+            const a2 = (i + 1 < s.length) ? s[i + 1] : '';
+            if (/[a-z0-9]/.test(b) || /[a-z0-9]/.test(a2)) continue;
+          }
+          if (p.kind === 'w') {
+            if (p.s.length > wScore[p.idx]) wScore[p.idx] = p.s.length;
+            if (p.ctx) ctxFlag[p.idx] = 1;
+          } else {
+            if (p.s.length > cScore[p.idx]) cScore[p.idx] = p.s.length;
+            if (!p.boundary && !p.shortJp) cLong[p.idx] = 1;
+          }
+        }
+      }
+      t = t.fail;
+    }
+  }
+  const ctxNames = new Set();
+  for (let i = 0; i < works.length; i++) if (ctxFlag[i]) ctxNames.add(works[i]['名']);
+  let wname = '', wsc = 0, wman = false;
+  for (let i = 0; i < works.length; i++) {
+    const k = wScore[i];
+    if (!k) continue;
+    const e = works[i], isMan = e['来源'] !== '自动';
+    if (k > wsc || (k === wsc && isMan && !wman)) { wsc = k; wname = e['名']; wman = isMan; }
+  }
+  let cname = '', csc = 0, cman = false, centry = null;
+  for (let i = 0; i < chars.length; i++) {
+    const e = chars[i];
+    if (ctxNames.size > 0) { if (!e['作品'] || !ctxNames.has(e['作品'])) continue; }
+    else if (!cLong[i]) continue;
+    const k = cScore[i];
+    if (!k) continue;
+    const isMan = e['来源'] !== '自动';
+    if (k > csc || (k === csc && isMan && !cman)) { csc = k; cname = e['名']; cman = isMan; centry = e; }
+  }
+  let work = wname, char = cname;
+  if (ctxNames.size > 0 && !work) work = Array.from(ctxNames)[0];
+  if (centry && centry['作品']) work = centry['作品'];
+  else if (!work && centry) work = '';
+  return { work: work, char: char };
+}
+
+/* ---------- 自动区清洗(2026-12-14) ----------
+   自动学到的条目里混了大量小红书话题标签(#cos/#jk/#ootd)、杂志期号(COMIC LO 2025-04)、
+   页数标记(264 sheet)、颜文字(*¯︶¯*)、流水线词(合法/水着)。它们能匹配上，所以 prune 不会删，
+   最后真的挂到了书上。这里在每次构建开头做一次准入检查，不合格的直接删；
+   如果去掉 # 之后能和已有作品/角色的名字或别名对上，就并成那个条目的别名，不丢信息。 */
+export function sanitizeAutoTable(tables) {
+  const removed = [];
+  const knownOf = (arr) => {
+    const m = new Map();
+    for (const e of arr) {
+      if (e['来源'] === '自动') continue;
+      m.set(String(e['名'] || '').toLowerCase(), e);
+      (e['别名'] || []).forEach((a) => m.set(String(a || '').toLowerCase(), e));
+    }
+    return m;
+  };
+  // 通用描述词/流水线词: 从书名里抽出来能"匹配上", 但它们不代表任何一部作品
+  const GENERIC = new Set(['合法', '水着', '水着姿', 'オリジナル', 'swimsuit', 'swimwear', 'ai translate',
+    'ai 翻译', 'ai翻译', '禁漫去碼', '禁漫去码', '中国翻訳', '中國翻譯', 'chinese', 'dl版', 'digital', 'decensored', '無修正', '无修正']);
+  const badAuto = (n) => {
+    if (/^\s*[#＃]/.test(n)) return true;
+    if (/\bsheets?\b/i.test(n)) return true;
+    if (/\bvol\s*\d+\b/i.test(n) && /comic|アンソロジー|magazine/i.test(n)) return true;
+    if (/\bcomic\s+[\w\u3040-\u30ffー]+\s+\d{4}[- ]\d{2}\b/i.test(n)) return true;
+    if (GENERIC.has(String(n).trim().toLowerCase())) return true;
+    if (!/[\p{L}\p{N}]/u.test(n)) return true;
+    if (badCandidate(n, [])) return true;
+    return false;
+  };
+  const sweep = (arr, label) => {
+    const known = knownOf(arr);
+    const keep = [];
+    for (const e of arr) {
+      const n = String(e['名'] || '');
+      if (e['来源'] !== '自动' || !badAuto(n)) { keep.push(e); continue; }
+      const stripped = n.replace(/^\s*[#＃]+/, '').trim();
+      const hit = stripped ? known.get(stripped.toLowerCase()) : null;
+      if (hit) {
+        hit['别名'] = (hit['别名'] || []).slice();
+        if (hit['别名'].indexOf(stripped) < 0) hit['别名'].push(stripped);
+        removed.push(label + ' ' + n + ' -> 并成别名: ' + hit['名']);
+      } else {
+        removed.push(label + ' ' + n + ' -> 删除');
+      }
+    }
+    return keep;
+  };
+  tables['作品'] = sweep(tables['作品'] || [], '作品');
+  tables['角色'] = sweep(tables['角色'] || [], '角色');
+  return removed;
 }

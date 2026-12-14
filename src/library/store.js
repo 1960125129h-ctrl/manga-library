@@ -157,11 +157,88 @@ export function sortKey(s) {
 }
 export function bookSortKey(c) { return sortKey(titleNorm(c && c.dir)); }
 export function bookCmp(a, b) { var ka = bookSortKey(a), kb = bookSortKey(b); return ka.localeCompare(kb, 'zh', { numeric: true, sensitivity: 'base' }); }
+
+// ---- 系列(单行本卷)识别 —— 给「按系列」分组用 ----
+// 要点是噪声: 同一部作品常被不同组挂上 [汉化组] / (DL版) / 中国翻訳 之类的尾巴,
+// 不剔掉就永远认不成同一个系列。只剔"带噪声词的括号段", 认不出来的括号(例如 (成年向))原样留着,
+// 免得把正常书名啃掉。剔完之后剩下的"书名核心"相同 = 同一系列; 末尾的卷号单独拎出来做数值排序。
+var SR_NOISE = /汉化组|漢化組|汉化|漢化|翻譯|翻译|譯者|译者|扫图|掃圖|修图|图源|圖源|嵌字|DL版|中国翻訳|中国翻译|無修正|无修正|去码|解码|高清|完整版|重制/i;
+var SR_BRACKET = /[\[【(（{〔][^\]】)）}〕]{0,80}[\]】)）}〕]/g;
+export function seriesOf(name) {
+  var raw = String(name == null ? '' : name);
+  var s = raw.normalize ? raw.normalize('NFKC') : raw;
+  s = s.replace(SR_BRACKET, function (m) { return SR_NOISE.test(m) ? ' ' : m; });
+  s = s.replace(SR_NOISE, ' ').replace(/_+/g, ' ').replace(/\s+/g, ' ').trim();
+  var vol = null, base = s, m;
+  if ((m = s.match(/(?:第\s*)?(\d{1,3})\s*(?:巻|卷|集|册|冊)\s*$/i))) { vol = +m[1]; base = s.slice(0, m.index); }
+  else if ((m = s.match(/vol(?:ume)?[.\s]*(\d{1,3})\s*$/i))) { vol = +m[1]; base = s.slice(0, m.index); }
+  else if ((m = s.match(/[（(]\s*(\d{1,3})\s*[)）]\s*$/))) { vol = +m[1]; base = s.slice(0, m.index); }
+  else if ((m = s.match(/([零〇一二三四五六七八九十百两]{1,4})\s*(?:巻|卷|集)?\s*$/))) { vol = cn2num(m[1]); base = s.slice(0, m.index); }
+  else if ((m = s.match(/(\d{1,3})\s*$/))) { var n1 = +m[1]; if (n1 >= 1 && n1 <= 199) { vol = n1; base = s.slice(0, m.index); } }
+  if (vol !== null && !(vol >= 1 && vol <= 199)) vol = null;
+  base = base.replace(/[\s\-_·—–:：.。,，!！?？]+$/, '').trim();
+  if (!base) base = s;
+  return { core: base, vol: vol };
+}
+// 书名的取用顺序: manifest 的 name > 书库条目的 name/title > 目录名
+export function seriesNameOf(dir) {
+  var mf = manifestOf(dir), ent = entryOf(dir);
+  var n = (mf && mf.name) || (ent && (ent.name || ent.title)) || String(dir || '').split('/').pop();
+  return String(n || '');
+}
+export function seriesLabelOf(dir) { return seriesOf(seriesNameOf(dir)).core || '未成系列'; }
+export function seriesVolOf(dir) { var v = seriesOf(seriesNameOf(dir)).vol; return v == null ? 0 : v; }   // 没有卷号 = 第 1 卷, 排系列最前
+
+/* ---- 系列聚类 ----
+   只靠"书名核心完全相同"认系列, 实测 1578 本只认出 20 组(46 本) —— 同一部作品的书名常混着
+   日文/英文/中文, 同名根本对不上。改成: 归一化(全角转半角、小写、去空格标点)之后
+   取最长公共前缀 ≥4 字并簇; 锚点钉在簇里第一本, 不让后来的书名把锚点拖着漂(防 A≈B≈C 链式并错)。
+   实测同一批数据: 164 个多本系列, 覆盖 759 本。 */
+var SR_CACHE = null, SR_SIG = '';
+function srKey(core) {
+  var s = String(core || '');
+  if (s.normalize) s = s.normalize('NFKC');
+  return s.toLowerCase().replace(/[\s　]+/g, '').replace(/[^\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ffA-Za-z0-9]/g, '');
+}
+function srHan(k) { return k.replace(/[^\u3400-\u4dbf\u4e00-\u9fff]/g, ''); }
+function srLcp(a, b) { var i = 0, n = Math.min(a.length, b.length); while (i < n && a[i] === b[i]) i++; return i; }
+export function resetSeriesClusters() { SR_CACHE = null; SR_SIG = ''; }
+export function seriesClusters() {
+  var len = COMICS ? COMICS.length : 0;
+  var sig = len + '|' + (len ? COMICS[0].dir : '') + '|' + (len ? COMICS[len - 1].dir : '');
+  if (SR_CACHE && SR_SIG === sig) return SR_CACHE;
+  var rows = [], i;
+  for (i = 0; i < len; i++) {
+    var r = seriesOf(seriesNameOf(COMICS[i].dir));
+    var k = srKey(r.core);
+    rows.push({ dir: COMICS[i].dir, core: r.core, key: k, han: srHan(k) });
+  }
+  rows.sort(function (a, b) { return a.key.localeCompare(b.key); });
+  var cur = null, groups = [];
+  for (i = 0; i < rows.length; i++) {
+    var x = rows[i], share = 0;
+    if (cur) share = Math.max(srLcp(cur.anchor, x.key), srLcp(cur.anchorHan, x.han));
+    if (cur && x.key && cur.anchor && share >= 4) cur.rows.push(x);
+    else { cur = { anchor: x.key, anchorHan: x.han, rows: [x] }; groups.push(cur); }
+  }
+  var out = new Map(), g;
+  for (g = 0; g < groups.length; g++) {
+    var gr = groups[g], label = gr.rows[0].core || '未成系列';
+    for (i = 0; i < gr.rows.length; i++) out.set(gr.rows[i].dir, { label: label, n: gr.rows.length });
+  }
+  SR_SIG = sig; SR_CACHE = out;
+  return out;
+}
+
 export function groupLabelFor(dir, dim) {
   var ent = entryOf(dir), mf = manifestOf(dir);
   if (dim === 'author') { var ak = authorKey(ent && ent.author); return ak || '未标注'; }
   if (dim === 'rating') return (mf && mf.rating === '18+') ? '18+' : '非 18+';
   if (dim === 'work') return (mf && mf.work) || '未识别作品';
+  if (dim === 'series') {
+    var sc = seriesClusters(), hit = sc.get(dir);
+    return (hit && hit.label) || seriesLabelOf(dir);   // 还没聚上簇的(比如外部条目)退回单本核心
+  }
   if (dim === 'char') return (mf && mf.char) || '未识别角色';
   if (dim === 'plat') return platformOf(dir);
   return '';

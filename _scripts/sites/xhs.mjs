@@ -134,9 +134,11 @@ const READ = [
   , "  }"
   , "  try { var capsAll = window.__xhsCap || []; var caps = capsAll.slice(acc.parsed); acc.parsed = capsAll.length; for (var i3 = 0; i3 < caps.length; i3++) { if (caps[i3]) walk(unwrap(caps[i3].j, 0), 0); } } catch (e) {}"
   , "  try { var st2 = unwrap(window.__INITIAL_STATE__, 0) || {}; var nref = unwrap((st2.user || {}).notes, 0); var groups0 = Array.isArray(nref) ? nref : []; var total0 = 0; for (var gx = 0; gx < groups0.length; gx++) { var ga = unwrap(groups0[gx], 0); total0 += Array.isArray(ga) ? ga.length : (ga ? 1 : 0); } if (!acc.ssr || total0 > (acc.ssrN || 0)) { acc.ssr = 1; acc.ssrN = total0; for (var gi = 0; gi < groups0.length; gi++) { var gg = unwrap(groups0[gi], 0); var arr = Array.isArray(gg) ? gg : [gg]; for (var ci = 0; ci < arr.length; ci++) { var it0 = unwrap(arr[ci], 0) || {}; var nc0 = unwrap(it0.noteCard || it0.note_card, 0) || it0; if (nc0 && (nc0.noteId || nc0.note_id || nc0.id)) take(nc0); } } } } catch (e) {}"
+  , "  try { var st3 = unwrap(window.__INITIAL_STATE__, 0) || {}; var nmap = unwrap((st3.note || {}).noteDetailMap, 0) || {}; for (var k3 in nmap) { var ent3 = unwrap(nmap[k3], 0) || {}; var nt3 = unwrap(ent3.note || ent3, 0) || {}; if (nt3 && (nt3.noteId || nt3.note_id)) take(nt3); } } catch (e) {}"
   , "  var nick = \"\";"
   , "  try { var st = unwrap(window.__INITIAL_STATE__, 0) || {}; var up = unwrap(st.user && (st.user.userPageData || st.user.user_page_data), 0) || {}; var bi = unwrap(up.basic_info || up.basicInfo, 0) || {}; nick = String(bi.nickname || bi.nick_name || bi.name || \"\"); } catch (e) {}"
-  , "  return JSON.stringify({ items: acc.list, nick: nick, title: String(document.title || \"\"), url: String(location.href), loginHint: /扫码登录|登录后查看消息|手机号登录/.test(String(document.body.innerText || \"\")), caps: (window.__xhsCap || []).length });"
+  , "  if (!nick) { try { var f0 = acc.list[0]; if (f0 && f0.nick) nick = String(f0.nick); } catch (e) {} }"
+  , "  return JSON.stringify({ items: acc.list, nick: nick, title: String(document.title || \"\"), url: String(location.href), loginHint: /扫码登录|登录后查看消息|手机号登录/.test(String(document.body.innerText || \"\")), notFound: (/\\/404/.test(String(location.href)) || /error_code=300031|当前笔记暂时无法浏览/.test(String(location.href) + String(document.body.innerText || \"\"))), caps: (window.__xhsCap || []).length });"
   , "})()"
 ].join('\n');
 
@@ -177,6 +179,22 @@ export function clearCache(url) {
 
 /* 后台标签: Target.createTarget 带 background:true —— 不抢焦点, 窗口画面也不翻转。
    以前借空白标签或用户正开的标签去 navigate, 每篇详情都把页面切走一次, 看着晃眼。 */
+/* 关一个 ws 并等它真的关掉。不等就 process.exit() 时，Windows 上会触发 libuv 的
+   "Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)" 直接 abort，已下完的图会被判失败。 */
+function closeWs(ws) {
+  return new Promise((res) => {
+    let d = false;
+    const fin = () => { if (d) return; d = true; res(true); };
+    try {
+      ws.onmessage = null;
+      ws.onclose = fin;
+      ws.onerror = fin;
+      if (ws.readyState === 3) return fin();
+      ws.close();
+      const t = setTimeout(fin, 300); if (t.unref) t.unref();
+    } catch (e) { fin(); }
+  });
+}
 async function browserCall(method, params) {
   const v = await (await fetch('http://127.0.0.1:' + PORT + '/json/version', { signal: AbortSignal.timeout(3000) })).json();
   const ws = new WebSocket(v.webSocketDebuggerUrl);
@@ -189,7 +207,10 @@ async function browserCall(method, params) {
       };
       ws.send(JSON.stringify({ id: 1, method: method, params: params || {} }));
     });
-  } finally { try { ws.close(); } catch (e) {} }
+  } finally {
+    // 等 ws 真正关掉再往下走: 直接 close 后立刻 process.exit() 会触发 libuv 的 UV_HANDLE_CLOSING 断言
+    await closeWs(ws);
+  }
 }
 async function newBackgroundTab(url) {
   try {
@@ -201,9 +222,30 @@ async function closeTargetById(tid) {
   if (!tid) return;
   try { await browserCall('Target.closeTarget', { targetId: tid }); } catch (e) {}
 }
+/* 链接里的分享令牌：小红书从 2024 年起，笔记页不带 xsec_token 一律跳 404（error_code=300031）。 */
+const XSEC_RE = /[?&]xsec_token=([^&#\s]+)/;
+export function xsecOf(url) { const m = String(url || '').match(XSEC_RE); return m ? decodeURIComponent(m[1]) : ''; }
+
+/* 每条 CDP 调用都压一个超时：标签被关掉/页面跳转打断时，原来那条 promise 会永远不 settle，
+   Node 事件循环一空就以「unsettled top-level await」退出（退出码 13），界面上什么都看不到。 */
+const CDP_MS = 20000;
+function withTimeout(p, ms, label) {
+  return new Promise((res, rej) => {
+    let done = false;
+    const t = setTimeout(() => { if (done) return; done = true; rej(new Error(label + '超时(' + Math.round(ms / 1000) + '秒)')); }, ms);
+    p.then((v) => { if (done) return; done = true; clearTimeout(t); res(v); },
+           (e) => { if (done) return; done = true; clearTimeout(t); rej(e); });
+  });
+}
+function guardPage(pg) {
+  const rawSend = pg.send.bind(pg), rawEv = pg.ev.bind(pg);
+  pg.send = (m, p) => withTimeout(rawSend(m, p), CDP_MS, '浏览器接口 ' + m);
+  pg.ev = (e, t) => withTimeout(rawEv(e, t), CDP_MS, '页面取数');
+  return pg;
+}
 async function withPage(fn, tabId) {
-  const pg = await openPage(PORT, tabId || null);
-  try { return await fn(pg); } finally { try { pg.close(); } catch (e) {} }
+  const pg = guardPage(await openPage(PORT, tabId || null));
+  try { return await fn(pg); } finally { try { await pg.close(); } catch (e) {} }
 }
 async function readPage(pg) {
   try { const s = String(await pg.ev(READ) || ''); return s ? JSON.parse(s) : null; } catch (e) { return null; }
@@ -246,7 +288,9 @@ async function grab(url, rounds) {
       }
       if (!best) {
         const d = partial ? (' caps=' + (partial.caps || 0) + ' title=' + String(partial.title || '').slice(0, 40)) : '';
-        const msg = '没读到小红书数据（先在调试浏览器登录小红书；笔记页还需确认这条笔记公开可见）' + d;
+        const msg = (partial && partial.notFound)
+          ? ('小红书把这条笔记跳到了 404（error_code 300031「当前笔记暂时无法浏览」）。两种可能：① 链接里缺 xsec_token —— 小红书现在必须带分享令牌才给看笔记页，请在浏览器里打开这条笔记 → 分享 → 复制链接，回来粘那个带 xsec_token 的地址（作者主页链接不受影响）；② 这条笔记已被删除或设成仅自己可见') + d
+          : ('没读到小红书数据（先在调试浏览器登录小红书；笔记页还需确认这条笔记公开可见）' + d);
         FAIL_CACHE[url] = { at: Date.now(), msg: msg };
         throw new Error(msg);
       }
@@ -276,6 +320,8 @@ async function grab(url, rounds) {
   } finally {
     await closeTargetById(mineTab);
   }
+  const urlXsec = xsecOf(url);
+  if (urlXsec) for (const it of (got.items || [])) if (it && !it.xsec) it.xsec = urlXsec;
   CACHE_MEM = { url: url, at: Date.now(), data: got };
   pageSave(url, got);
   return got;
@@ -290,7 +336,14 @@ export async function resolve(url) {
   const got = await grab(url, wantRounds(url));
   const collect = isCollectPage(url) || isCollectPage(got.url || '');
   const one = noteOf(url) || ((collect || userOf(url)) ? '' : noteOf(got.url || ''));
-  const it = got.items.find((x) => (one ? x.id === one : true)) || got.items[0] || {};
+  let it = {};
+  if (one) {
+    // 严格按笔记 id 定位: 找不到就报错, 绝不回落到 items[0] ——
+    // 那是浏览器里"当前显示的另一条笔记", 会把别人的标题和图片当成本篇。
+    const hit = got.items.find((x) => x.id === one);
+    if (!hit) throw new Error('页面里没找到这条笔记（id ' + one + '）：标签可能停在别的笔记上，或页面没加载完。');
+    it = hit;
+  } else it = got.items[0] || {};
   const nick = clean(it.nick || got.nick || '', 40);
   if (!nick && !one) throw new Error('没读出小红书昵称（页面可能没加载完，或需要登录）');
   let title = nick || clean(it.title, 40) || clean(it.desc, 40);
@@ -310,7 +363,7 @@ const READ_DETAIL = [
   , "  var s = u(window.__INITIAL_STATE__,0) || {};"
   , "  var map = u(((s.note||{}).noteDetailMap),0) || {};"
   , "  var entry = id ? map[id] : null;"
-  , "  if (!entry) { var ks = Object.keys(map||{}); if (ks.length) entry = map[ks[0]]; }"
+  , "  if (!entry && !id) { var ks = Object.keys(map||{}); if (ks.length) entry = map[ks[0]]; }"
   , "  var note = u(entry && (entry.note || entry),0);"
   , "  if (!note) return JSON.stringify({ ok: false });"
   , "  var list = note.imageList || note.image_list || [];"
@@ -386,7 +439,7 @@ export async function chapters(url) {
     id: x.id,
     title: clean(x.title, 24) || clean(x.desc, 24) || ('n' + x.id),
     cover: (x.imgs && x.imgs[0]) || '',
-    url: 'https://www.xiaohongshu.com/explore/' + x.id,
+    url: explorerOf(x),   // 带上 xsec_token: 裸 /explore/<id> 会被小红书跳到 404
     extra: (x.imgs && x.imgs.length > 1) ? (x.imgs.length + ' 图') : '进详情取图',
     index: i + 1, order: i + 1,
     _xhs: { id: x.id, xsec: x.xsec || '', imgs: x.imgs || [], needsDetail: !(x.imgs && x.imgs.length > 1) },

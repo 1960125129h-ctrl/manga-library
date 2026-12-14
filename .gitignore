@@ -72,8 +72,16 @@ _visual-check/verify-panel.png
 _scripts/sites/*cookies*
 _scripts/sites/cache-x.json
 _scripts/sites/cache-x-pages.json
+# ---- aazsxx 图包抓取产物（约 2 GB，不进仓库）----
+images_aazsxx/
+scrape-aazsxx/
+
 _scripts/sites/cache-douyin.json
 _scripts/sites/cache-xhs*.json
+
+# ---- 构建期缓存（运行时生成，每台机器各不相同，不进仓库）----
+_scripts/cache-learn.json
+_scripts/cache-alias.json
 
 # 布局审计工具产物（ui_contract 写入，本地自用）
 .dsh-ui-layout/
