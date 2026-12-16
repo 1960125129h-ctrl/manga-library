@@ -34,17 +34,28 @@
   </div>
 </div>
 <div id="shelf" class="view">
+  <div id="shelfhead">
   <header id="shelfbar">
     <h1>书库</h1>
-    <div id="searchwrap"><input id="search" placeholder="搜索书名/标签…   ( / )"><button id="btn-qclear" class="tab" title="清空搜索" style="display:none">✕</button><button id="btn-sitesearch" title="用这个关键词跨站搜索正经漫画站（再漫画 / Komiic …）">跨站搜索</button></div>
-    <button id="btn-filter" title="展开/收起筛选面板：分组 / 排序 / 作者 / 分级 / 平台"><span id="btn-filter-txt">筛选 ▾</span><span class="fbadge clean" id="btn-filter-badge"></span></button>
-    <div id="appactions" class="grp">
-      <button class="b" id="btn-download" title="下载漫画：通用站点链接 / 禁漫天堂（两个页签）"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>下载漫画</button>
-      <button class="b" id="btn-rebuild" title="全量重建：扫描整个书库，慢。下载/更新后的刷新是自动增量，不用点这个"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>更新书库</button>
-      <button class="b" id="btn-history" title="阅读历史（按最近阅读时间）"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>历史</button>
-      <button class="b" id="btn-settings" title="调整缩略图尺寸、间距、字号等"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>设置</button>
-      <button class="b" id="btn-sites" title="免费中文漫画站总览：点站名就用「下载用的那个浏览器」打开"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>漫画网站总览</button>
-      <button class="b" id="btn-theme" title="切换主题：暗黑 / 灰白 / 护眼"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg><span id="btn-theme-label">暗黑</span></button>
+    <div class="tb-search">
+      <div id="searchwrap"><input id="search" placeholder="搜索书名/标签…   ( / )"><button id="btn-qclear" class="tab" title="清空搜索" style="display:none">✕</button><button id="btn-sitesearch" title="用这个关键词跨站搜索正经漫画站（再漫画 / Komiic …）">跨站搜索</button></div>
+      <button id="btn-filter" title="展开/收起筛选面板：分组 / 排序 / 作者 / 分级 / 平台"><span id="btn-filter-txt">筛选 ▾</span><span class="fbadge clean" id="btn-filter-badge"></span></button>
+    </div>
+    <div id="appactions">
+      <div class="tb-group tb-primary">
+        <button class="b primary" id="btn-download" title="下载漫画：通用站点链接 / 禁漫天堂（两个页签）"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span class="blabel">下载漫画</span></button>
+      </div>
+      <div class="tb-group tb-manage" aria-label="书库管理">
+        <button class="b" id="btn-rebuild" title="全量重建：扫描整个书库，慢。下载/更新后的刷新是自动增量，不用点这个"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg><span class="blabel">更新书库</span></button>
+        <button class="b" id="btn-history" title="阅读历史（按最近阅读时间）"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg><span class="blabel">历史</span></button>
+        <button class="b" id="btn-settings" title="调整缩略图尺寸、间距、字号等"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span class="blabel">设置</span></button>
+        <button class="b" id="btn-sites" title="免费中文漫画站总览：点站名就用「下载用的那个浏览器」打开"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg><span class="blabel">漫画网站</span></button>
+      </div>
+      <div class="tb-group tb-view" aria-label="视图工具">
+        <button class="b" id="btn-theme" title="切换主题：暗黑 / 灰白 / 护眼 / 米纸"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg><span class="blabel" id="btn-theme-label">暗黑</span></button>
+        <span class="tb-sep" aria-hidden="true"></span>
+        <div id="ratefilter" title="按评分筛选"><button class="rf" type="button" data-n="1">★</button><button class="rf" type="button" data-n="2">★</button><button class="rf" type="button" data-n="3">★</button><button class="rf" type="button" data-n="4">★</button><button class="rf" type="button" data-n="5">★</button></div>
+      </div>
     </div>
     <span id="shelfstat"></span>
   </header>
@@ -57,9 +68,10 @@
     <div class="frow collapsible closed" id="frow-plat"><span class="flabel" id="fl-plat">平台</span><div class="fchips" id="chips-plat"></div></div>
   </div></div>
   <nav id="cattabs"></nav>
+  </div>
   <nav id="albumbar"></nav>
   <div id="grid"></div>
-  <div id="selbar" class="hide"><span id="seln">已选 0 本</span><button class="b" id="selalbum">新建专辑</button><button class="b hide" id="selremovealbum">移出专辑</button><button class="b" id="seltag">加标签</button><button class="b" id="selcat">移动分类</button><button class="b" id="seldel">删除</button><button class="b ghost" id="selclear">取消</button></div>
+  <div id="selbar" class="hide"><span id="seln">已选 0 本</span><button class="b" id="selalbum">新建专辑</button><button class="b hide" id="selremovealbum">移出专辑</button><button class="b" id="seltag">加标签</button><button class="b" id="selcat">移动分类</button><button class="b" id="selmerge" title="把选中的书合并进同一个文件夹，按内容分话">整合</button><button class="b" id="seldel">删除</button><button class="b ghost" id="selclear">取消</button></div>
   <button id="totop" title="回到顶部">↑</button>
 </div>
 <div id="reader" class="view hide">

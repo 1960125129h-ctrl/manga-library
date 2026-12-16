@@ -10,7 +10,7 @@
 export const S = {
   autoplayOn: false,   // 自动翻页是否在跑（运行时状态，不写进偏好）
   autoplay: 0,         // 自动翻页间隔（秒），0 = 关闭
-  ci: 0, pi: 0, mode: "single", fit: "height", dir: "ltr", cover: true, sidebar: true, wheel: true, zoom: false, zscale: 1, scale: 1, tx: 0, ty: 0, thumbs: false, sort: "recent", groups: [], q: "", filter: "all", authors: [], plats: [], ratings: [], plat: "", author: "", rating: "", theme: "dark", bright: 1, authOpen: false, platOpen: false, album: "" };
+  ci: 0, pi: 0, mode: "single", fit: "height", dir: "ltr", cover: true, sidebar: true, wheel: true, zoom: false, zscale: 1, scale: 1, tx: 0, ty: 0, thumbs: false, sort: "recent", groups: [], q: "", filter: "all", authors: [], plats: [], ratings: [], works: [], plat: "", author: "", rating: "", stars: 0, theme: "dark", bright: 1, authOpen: false, platOpen: false, album: "" };
 
 // library.json 的内容(整库元数据)。它是**异步填进来的**(DISK.getAll), 所以不能"按值注入"给别的模块
 // —— 那样注入的会是 null 快照。放在这里用实时绑定, 谁用谁拿到最新的。

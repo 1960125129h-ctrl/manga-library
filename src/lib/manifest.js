@@ -16,5 +16,9 @@ export async function loadManifest() {
   }
   const r = await call('readManifest');
   if (!r || !r.ok) throw new Error((r && r.msg) || '主进程读取书库数据失败');
+  if (typeof r.manifestText === 'string') {
+    const data = JSON.parse(r.manifestText);
+    return Array.isArray(data) ? data : (data && data.comics) || [];
+  }
   return Array.isArray(r.comics) ? r.comics : [];
 }

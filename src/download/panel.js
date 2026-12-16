@@ -422,7 +422,7 @@ export function buildGeneralPane(box, presetUrl, onResolved) {
         S2.running = true; window._dlRunning = true;
         bg.style.display = "";
         var bd3 = document.getElementById("btn-download");
-        if (bd3) { bd3.classList.add("running"); bd3.textContent = "下载中…"; }
+        if (bd3) { bd3.classList.add("running"); bd3.innerHTML = DL_SVG + '<span class="blabel">下载中…</span>'; }
         bar.style.display = "block"; dlinfo.style.display = "flex"; dlsteps.style.display = "flex"; pct.style.display = "block"; log.style.display = "block";
         [ui, ni, fi, ti].forEach(function (x) { x.disabled = true; }); mc.disabled = true;
         // author 传给主进程: pixiv 来源会按作者自动归入「<作者> 作品集」
@@ -739,7 +739,7 @@ export function showPagePreview(S2, r, later, ui, ni, fi, ti, mc, cancelBtn, goB
     bgBtn.style.display = "";
     bar.style.display = "block"; dlinfo.style.display = "flex"; dlsteps.style.display = "flex"; pct.style.display = "block"; log.style.display = "block";
     var bd3 = document.getElementById("btn-download");
-    if (bd3) { bd3.classList.add("running"); bd3.textContent = "下载中…"; }
+    if (bd3) { bd3.classList.add("running"); bd3.innerHTML = DL_SVG + '<span class="blabel">下载中…</span>'; }
     goBtn.style.display = "none";
     [ui, ni, fi, ti].forEach(function (x) { x.disabled = true; }); mc.disabled = true;
     var saveName = ni.value.trim() || r.title || "未命名";
@@ -1079,7 +1079,7 @@ export function showWorkList(S2, r, items, ui, ni, fi, ti, mc, cancelBtn, goBtn,
     bgBtn.style.display = "";
     bar.style.display = "block"; dlinfo.style.display = "flex"; dlsteps.style.display = "flex"; pct.style.display = "block"; log.style.display = "block";
     var bd3 = document.getElementById("btn-download");
-    if (bd3) { bd3.classList.add("running"); bd3.textContent = "下载中…"; }
+    if (bd3) { bd3.classList.add("running"); bd3.innerHTML = DL_SVG + '<span class="blabel">下载中…</span>'; }
     goBtn.style.display = "none";
     [ui, ni, fi, ti].forEach(function (x) { x.disabled = true; }); mc.disabled = true;
     var dlinfoL = box.querySelector("#dlinfo span");
@@ -1259,7 +1259,7 @@ export function showPickList(S2, r, items, ui, ni, fi, ti, mc, cancelBtn, goBtn,
     S2.running = true;
     bgBtn.style.display = "";
     var bd3 = document.getElementById("btn-download");
-    if (bd3) { bd3.classList.add("running"); bd3.textContent = "下载中…"; }
+    if (bd3) { bd3.classList.add("running"); bd3.innerHTML = DL_SVG + '<span class="blabel">下载中…</span>'; }
     goBtn.style.display = "none";
     // pixiv 用户链接: 保存名用作者名; EH tag: 自动按画廊标题建文件夹
     var saveName = ni.value.trim() || r.title || "批量下载";
@@ -1337,7 +1337,7 @@ export function dlDone(s, ok) {
   window._dlRunning = false;
   window._dlProgress = null;
   var bd2 = document.getElementById("btn-download");
-  if (bd2) { bd2.classList.remove("running"); bd2.innerHTML = DL_SVG + "下载漫画"; }
+  if (bd2) { bd2.classList.remove("running"); bd2.innerHTML = DL_SVG + '<span class="blabel">下载漫画</span>'; }
   // 收尾: 清掉其它按钮栏, 在弹窗最底部重建**一行**按钮 —— 关闭 | 查看书库 | 下一本
   (function () {
     try {

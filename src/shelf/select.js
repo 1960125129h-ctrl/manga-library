@@ -18,7 +18,7 @@ import { S, LIBRARY } from '../app/state.js';
 import { loadAlbums, saveAlbums } from '../shared/storage.js';
 import { SEL, setSel } from '../shelf/state.js';
 import { renderShelf, invalidateCard, renderSelBar } from '../shelf/render.js';
-import { libEntry, libSave } from '../library/store.js';
+import { libEntry, libSave, manifestOf, totalPages, authorKey, entryOf } from '../library/store.js';
 
 export let SELANCHOR = null;   // 多选锚点: Shift 范围选择从它开始算(只在本模块里赋值)
 
@@ -175,7 +175,131 @@ export function deleteMany(list, done) {
   });
 }
 
-// ---- 由 core 注入 ----
+// 整合 / 追加: 输入的名字等于选中书里的某一本时自动按「追加到它」处理, 否则新建一本
+export function selIntegrate() {
+  if (SEL.length < 2) { hint("至少选 2 本再整合"); return; }
+  if (!DISK || !DISK.integrateBooks) { hint("整合需要桌面版：请用「启动书库.cmd」打开"); return; }
+  if (!LIBRARY) { hint("整合需要桌面版"); return; }
+  var dirs = SEL.slice();
+  // 只支持 漫画/ 目录内的书; 外部目录的书不参与
+  for (var bi = 0; bi < dirs.length; bi++) {
+    var bm = manifestOf(dirs[bi]);
+    if (String(dirs[bi]).indexOf("漫画/") !== 0 || (bm && bm.ext)) {
+      hint("只能整合「漫画」目录内的书，请取消选择：" + String(String(dirs[bi]).split("/").pop() || dirs[bi]));
+      return;
+    }
+  }
+  // 按当前书架显示顺序排(卡片与懒加载占位都按顺序挂在 #grid 下)
+  var order = {};
+  var nodes = document.querySelectorAll("#grid [data-dir]");
+  for (var oi = 0; oi < nodes.length; oi++) {
+    var od = nodes[oi].getAttribute("data-dir");
+    if (od && order[od] === undefined) order[od] = oi;
+  }
+  dirs = dirs.map(function (d, i) { return { d: d, i: i }; }).sort(function (a, b) {
+    var ia = order[a.d], ib = order[b.d];
+    if (ia === undefined && ib === undefined) return a.i - b.i;
+    if (ia === undefined) return 1;
+    if (ib === undefined) return -1;
+    return ia - ib;
+  }).map(function (x) { return x.d; });
+
+  function folderOf(d) { return String(d).split("/").pop(); }
+  function findTarget(nm) {
+    if (!nm) return null;
+    for (var i = 0; i < dirs.length; i++) if (folderOf(dirs[i]) === nm) return dirs[i];
+    return null;
+  }
+  function bookRow(d, idx, isTarget) {
+    var mf = manifestOf(d);
+    var row = document.createElement("div");
+    var name = (mf && mf.name) || folderOf(d);
+    var chn = mf && mf.chapters ? mf.chapters.length : 0;
+    var pg = mf ? totalPages(mf) : 0;
+    row.textContent = (idx + 1) + ". " + name + "　（" + chn + " 话 / " + pg + " 页）" + (isTarget ? "  目标：原有章节排最前" : "");
+    row.style.cssText = "white-space:nowrap;overflow:hidden;text-overflow:ellipsis" + (isTarget ? ";color:#7fb3ff" : "");
+    row.title = d;
+    return row;
+  }
+
+  showModal(function (box) {
+    var h = document.createElement("h3"); box.appendChild(h);
+    var sub = document.createElement("div"); sub.className = "sub";
+    sub.textContent = "选中的书会合并成一本，按当前书架顺序排列；各书原有的话保留并统一编号为「01 话名」，重名的话自动加原书名区分。输入已选中的某本书名，则改为追加到那本书的末尾。";
+    box.appendChild(sub);
+    var list = document.createElement("div");
+    list.style.cssText = "margin:8px 0 10px;max-height:220px;overflow:auto;display:flex;flex-direction:column;gap:4px;font-size:12.5px";
+    box.appendChild(list);
+    var l1 = document.createElement("label"); l1.textContent = "目标文件夹名（放在 漫画/ 下；填已选中的某本书名 = 追加到它）"; box.appendChild(l1);
+    var inp = document.createElement("input"); inp.type = "text";
+    // 默认用作者名：选中的书作者一致时取归一化作者名；不一致或没有作者则回退第一本书名
+    var defAuthors = [];
+    for (var di = 0; di < dirs.length; di++) {
+      var de = entryOf(dirs[di]);
+      var dm = manifestOf(dirs[di]);
+      var dk = authorKey((de && de.author) || (dm && dm.author) || "");
+      if (dk && defAuthors.indexOf(dk) < 0) defAuthors.push(dk);
+    }
+    inp.value = (defAuthors.length === 1) ? defAuthors[0] : folderOf(dirs[0]);
+    box.appendChild(inp);
+    var note = document.createElement("div"); note.className = "sub";
+    note.style.marginTop = "8px";
+    box.appendChild(note);
+    var foot = modalFoot(box, async function () {
+      var nm = inp.value.trim();
+      if (!nm) { hint("请填写新文件夹名"); return; }
+      var isAppend = !!findTarget(nm);
+      closeModal();
+      hint(isAppend ? "正在追加…" : ("正在整合 " + dirs.length + " 本…"));
+      var r = null;
+      try { r = await DISK.integrateBooks(dirs, nm); }
+      catch (err) { r = { ok: false, msg: String(err && err.message ? err.message : err) }; }
+      if (!r || !r.ok) { hint((isAppend ? "追加失败：" : "整合失败：") + ((r && r.msg) || "未知错误")); return; }
+      // 专辑里引用的旧书换成目标书
+      try {
+        var albums = loadAlbums(), changed = false;
+        for (var ak in albums) {
+          var arr = albums[ak] || [], next = [];
+          for (var ai = 0; ai < arr.length; ai++) {
+            var v = dirs.indexOf(arr[ai]) >= 0 ? r.newDir : arr[ai];
+            if (next.indexOf(v) < 0) next.push(v);
+            if (v !== arr[ai]) changed = true;
+          }
+          albums[ak] = next;
+        }
+        if (changed) saveAlbums(albums);
+      } catch (e3) {}
+      setSel([]);
+      hint((r.mode === "append" ? "已追加到「" : "已整合为「") + nm + "」，共 " + (r.chapters || 0) + " 章，正在更新书库…");
+      if (DISK.rescan) {
+        try {
+          var rr = await DISK.rescan({ quiet: true, dirs: [r.newDir].concat(dirs) });
+          if (rr && rr.ok === false) { hint("已写入磁盘，但更新书库失败：" + (rr.msg || "未知错误")); location.reload(); }
+        } catch (e4) { try { location.reload(); } catch (e5) {} }
+      } else { try { location.reload(); } catch (e6) {} }
+    }, "整合");
+    function refresh() {
+      var nm = inp.value.trim();
+      var tgt = findTarget(nm);
+      var ordered = tgt ? [tgt].concat(dirs.filter(function (d) { return d !== tgt; })) : dirs.slice();
+      list.innerHTML = "";
+      ordered.forEach(function (d, i) { list.appendChild(bookRow(d, i, d === tgt)); });
+      if (tgt) {
+        h.textContent = "追加 " + (dirs.length - 1) + " 本到《" + folderOf(tgt) + "》";
+        note.textContent = "目标书原有章节留在最前，新加的几本按当前书架顺序接在后面继续编号；保留目标书的收藏/备注/来源和阅读进度，新书的标签/分类合并去重，新书原条目删除。目标书文件夹不动，不能撤销。";
+        foot.ok.textContent = "追加";
+      } else {
+        h.textContent = "整合 " + dirs.length + " 本为一本";
+        note.textContent = "将新建文件夹 漫画/" + (nm || "…") + "：书架上由 " + dirs.length + " 本变成 1 本，保留排序第一本的收藏/备注/来源等条目和阅读进度，其余书标签/分类合并去重；原来的文件夹会从磁盘移除，不能撤销。";
+        foot.ok.textContent = "整合";
+      }
+    }
+    inp.oninput = refresh;
+    inp.onkeydown = function (ev) { ev.stopPropagation(); if (ev.key === "Enter") foot.ok.click(); };
+    refresh();
+    setTimeout(function () { inp.focus(); inp.select(); }, 40);
+  });
+}// ---- 由 core 注入 ----
 let DISK, COMICS;
 
 export function initShelfSelect(ctx) {

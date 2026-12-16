@@ -102,6 +102,7 @@ contextBridge.exposeInMainWorld('mangaLib', {
   deleteImage: (dir, rel, opts) => ipcRenderer.invoke('lib:deleteImage', dir, rel, opts),   // opts.rebuild=false: 批量删图时不要每张都重建
   renameBook: (oldDir, newName) => ipcRenderer.invoke('lib:renameBook', oldDir, newName),
   mergeBook: (dir) => ipcRenderer.invoke('lib:mergeBook', dir),
+  integrateBooks: (dirs, name) => ipcRenderer.invoke('lib:integrateBooks', dirs, name),
   siteSearch: (kw, sites) => ipcRenderer.invoke('site:search', kw, sites),
   comicPath: (dir) => ipcRenderer.invoke('lib:comicPath', dir),
   openPath: (p) => ipcRenderer.invoke('shell:open', p),

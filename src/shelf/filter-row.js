@@ -14,7 +14,7 @@ export function saveShelfView(now) {
     try {
       localStorage.setItem(VIEW_KEY, JSON.stringify({
         filter: S.filter, filters: (S.filters || []).slice(), sort: S.sort, groups: (S.groups || []).slice(), q: S.q,
-        authors: (S.authors || []).slice(), plats: (S.plats || []).slice(), ratings: (S.ratings || []).slice(), works: (S.works || []).slice(),
+        authors: (S.authors || []).slice(), plats: (S.plats || []).slice(), ratings: (S.ratings || []).slice(), works: (S.works || []).slice(), stars: S.stars || 0,
         author: (S.authors && S.authors[0]) || "", plat: (S.plats && S.plats[0]) || "", rating: (S.ratings && S.ratings[0]) || "",
         authOpen: !!S.authOpen, platOpen: !!S.platOpen, workOpen: !!S.workOpen,
         scroll: elGrid ? Math.round(elGrid.scrollTop) : 0

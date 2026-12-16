@@ -37,6 +37,7 @@ export function afterBoot() {
       if (Array.isArray(v.ratings)) S.ratings = v.ratings.filter(function (x) { return typeof x === "string"; });
       else if (typeof v.rating === "string" && v.rating) S.ratings = [v.rating];
       if (Array.isArray(v.works)) S.works = v.works.filter(function (x) { return typeof x === "string"; });
+      S.stars = (Number(v.stars) >= 1 && Number(v.stars) <= 5) ? Math.floor(Number(v.stars)) : 0;
       S.authOpen = !!v.authOpen; S.platOpen = !!v.platOpen; S.workOpen = !!v.workOpen;
       applyFRowState();   // 恢复折叠状态后立刻套用样式(setupFRowToggles 在 load 之前跑过一次)
     // 分组: 新版存数组; 老版把分组模式塞进 sort(author/plat/work/char/rating) -> 迁到 groups

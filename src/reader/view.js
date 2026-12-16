@@ -400,15 +400,37 @@ export function makeImg(src, cls) {
 }
 export function preload() {
   var p = pages(), step = S.mode === "double" ? 2 : 1;
-  [S.pi + step, S.pi - step].forEach(function (i) { if (p[i]) { var a = new Image(); a.src = enc(p[i]); } });
+  // 下一张最关键：高优先级立即取；上一张用普通优先级，别和下一页抢 IO。
+  var nx = S.pi + step, pv = S.pi - step;
+  if (p[nx]) {
+    var a = new Image(); a.decoding = "async"; try { a.fetchPriority = "high"; } catch (e) {}
+    a.src = enc(p[nx]);
+  }
+  if (p[pv]) {
+    var b = new Image(); b.decoding = "async"; try { b.fetchPriority = "auto"; } catch (e) {}
+    b.src = enc(p[pv]);
+  }
 }
 export function preloadAround() {
   var pl = pages();
   var span = (typeof S.preload === "number" && S.preload >= 1 && S.preload <= 8) ? S.preload : 4;   // 2.0 施工项 C：可配
-  for (var k = S.pi + 1; k <= Math.min(pl.length - 1, S.pi + span); k++) {   // 后 N 页提前解码
-    if (preloaded[pl[k]]) continue;
-    preloaded[pl[k]] = 1;
-    var im = new Image(); im.decoding = "async"; im.src = pl[k];
+  for (var k = S.pi + 1; k <= Math.min(pl.length - 1, S.pi + span); k++) {
+    var src = pl[k];
+    if (preloaded[src]) continue;
+    preloaded[src] = 1;
+    var dist = k - S.pi;
+    var im = new Image(); im.decoding = "async";
+    try { im.fetchPriority = dist <= 2 ? "high" : "low"; } catch (e) {}
+    if (dist <= 2) {
+      im.src = enc(src);
+    } else {
+      // 更远的页延后到空闲时再取，减少和当前页/下一话预读争抢磁盘和内存。
+      (function (img, path) {
+        var run = function () { img.src = enc(path); };
+        if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 1500 });
+        else setTimeout(run, 120);
+      })(im, src);
+    }
   }
 }
 export function syncSideHandles() {

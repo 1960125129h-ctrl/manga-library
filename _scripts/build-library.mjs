@@ -60,6 +60,20 @@ try { AUTHOR_ALIAS = JSON.parse(fs.readFileSync(ALIAS_FILE, 'utf8')) || {}; } ca
 
 // 封面缩略图: 有 python 就顺手更新(已存在的会跳过), 失败不影响主流程
 const THUMB_W = 200;   // 缩略图宽度(px), 书架用; 阅读时仍是原图
+// 卡片封面: _thumbs/<sha1(相对路径)[0:16]>.webp
+// _thumbs 目录只列一次，后续查封面走内存 Set，避免每话一次 existsSync。
+const THUMBS_DIR = path.join(LIB, '_thumbs');
+let THUMB_FILE_SET = null;
+function thumbName(relDir) {
+  const h = crypto.createHash('sha1').update(String(relDir)).digest('hex').slice(0, 16);
+  return h + '-w' + THUMB_W + '.webp';
+}
+function thumbSet() {
+  if (!THUMB_FILE_SET) {
+    try { THUMB_FILE_SET = new Set(fs.readdirSync(THUMBS_DIR)); } catch (e) { THUMB_FILE_SET = new Set(); }
+  }
+  return THUMB_FILE_SET;
+}
 try {
   const py = findPython();
   const script = path.join(HERE, 'jm', 'make-thumbs.py');
@@ -74,8 +88,7 @@ try {
     const onlyDirs = ONLY.filter((d) => d && !d.startsWith('外部/'));
     // 缩略图已经有的书不用再叫 Python 起来: 解释器+Pillow 加载本身就要 450ms,
     // 而下载入库时封面多半没变(只多了一话), 这一段白等
-    const THUMBS = path.join(LIB, '_thumbs');
-    const hasThumb = (d) => fs.existsSync(path.join(THUMBS, crypto.createHash('sha1').update(d).digest('hex').slice(0, 16) + '-w' + String(THUMB_W) + '.webp'));
+    const hasThumb = (d) => thumbSet().has(thumbName(d));
     if (ONLY.length && !onlyDirs.length) {
       // 只重建外部目录: 外部书的封面本来就不走 _thumbs, 跳过
     } else if (onlyDirs.length && onlyDirs.every(hasThumb)) {
@@ -83,17 +96,16 @@ try {
     } else {
       const args = [script, LIB, String(THUMB_W)].concat(onlyDirs);
       const out = execFileSync(py, args, { encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+      THUMB_FILE_SET = null;   // 新缩略图刚生成，清掉缓存让 coverOf 看到
       if (out.trim()) console.log('  ' + out.trim());
     }
   }
 } catch (e) { console.log('  (缩略图更新失败: ' + String(e.message).slice(0, 80) + ')'); }
 prof('缩略图');
 
-// 卡片封面: _thumbs/<sha1(相对路径)[0:16]>.webp
 function coverOf(relDir) {
-  const h = crypto.createHash('sha1').update(relDir).digest('hex').slice(0, 16);
-  const rel = '_thumbs/' + h + '-w' + THUMB_W + '.webp';
-  return fs.existsSync(path.join(LIB, rel)) ? rel : null;
+  const fn = thumbName(relDir);
+  return thumbSet().has(fn) ? '_thumbs/' + fn : null;
 }
 // 用户手动设的封面: 从 library.json 读 coverOverride {ci,pi}, 返回对应图片相对路径
 function coverOverrideOf(c) {
@@ -124,12 +136,20 @@ function cn2num(run) {
   }
   return total + num;
 }
+const SORT_KEY_CACHE = new Map();
 function sortKey(s) {
-  return String(s).replace(/[零〇一二三四五六七八九十百千两]+/g, function (m) {
+  const raw = String(s);
+  const hit = SORT_KEY_CACHE.get(raw);
+  if (hit !== undefined) return hit;
+  const v = raw.replace(/[零〇一二三四五六七八九十百千两]+/g, function (m) {
     return String(cn2num(m)).padStart(6, '0');
   }).toLowerCase();   // ASCII 作者名大小写不敏感: [A] 与 [a] 排在一起
+  if (SORT_KEY_CACHE.size > 200000) SORT_KEY_CACHE.clear();
+  SORT_KEY_CACHE.set(raw, v);
+  return v;
 }
-function natCmp(a, b) { return sortKey(a).localeCompare(sortKey(b), 'zh', { numeric: true, sensitivity: 'base' }); }
+const NAT_COLLATOR = new Intl.Collator('zh', { numeric: true, sensitivity: 'base' });
+function natCmp(a, b) { return NAT_COLLATOR.compare(sortKey(a), sortKey(b)); }
 // 从章节目录名里抠出排序号。
 // **开头的数字前缀优先**：很多合集的目录是「21 01卷附录」「26 第2卷特典」「72 60话番外」，
 // 前缀才是作者/整理者给的目录序号；这些名字里还带着「第2卷」「60话」，
@@ -189,9 +209,7 @@ function scanComic(cdir, relDir) {
       .filter(e => e.isFile() && IMG_EXT.indexOf(path.extname(e.name).toLowerCase()) >= 0)
       .map(e => e.name).sort(natCmp);
     if (files.length) {
-      let bt = 0;
-      try { bt = fs.statSync(dir).birthtimeMs || 0; } catch (e0) {}
-      found.push({ rel: rel, files: files, ts: bt });
+      found.push({ rel: rel, files: files });
       // 体积统计是可选的：开着它才有意义，否则这一行要跑 9 万次 stat（占重建一半时间）
       if (WITH_SIZES) for (const f of files) { try { bytes += fs.statSync(path.join(dir, f)).size; } catch (e) {} }
     }
@@ -217,9 +235,13 @@ function scanComic(cdir, relDir) {
   // 现在从名字里抠话号按数字排；抠不到的用开头序号，再不行排最后。
   // 作品集: 排序靠 .fetch-meta.json 里的 pixiv 作品 id（id 越大越新），不靠目录名。
   // 这样新作品下载后自动排最前，一个已有目录都不用改名。
+  // 整合生成的书在 .fetch-meta.json 里标了 integrated:true: ids 只用来保留原页链接,
+  // 章节顺序必须听整合时编好的 "01/02..." 序号, 不能再被 id 倒序打乱。
   let idOfChapter = {};
+  let idSort = true;
   try {
     const meta = JSON.parse(fs.readFileSync(path.join(cdir, '.fetch-meta.json'), 'utf8'));
+    if (meta && meta.integrated) idSort = false;
     for (const [id, dirName] of Object.entries(meta.ids || {})) {
       const n = Number(id) || 0;
       const key = String(dirName).split('/')[0];
@@ -229,7 +251,7 @@ function scanComic(cdir, relDir) {
   chapters.sort((a, b) => {
     const ia = idOfChapter[String(a.rel).split('/')[0]] || 0;
     const ib = idOfChapter[String(b.rel).split('/')[0]] || 0;
-    if (ia || ib) return (ib - ia) || natCmp(a.rel, b.rel);   // 有 id: 新的在前
+    if (idSort && (ia || ib)) return (ib - ia) || natCmp(a.rel, b.rel);   // 有 id: 新的在前
     const na = chapterNo(a.rel), nb = chapterNo(b.rel);
     if (na !== nb) return na - nb;
     return natCmp(a.rel, b.rel);

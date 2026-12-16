@@ -120,22 +120,46 @@ export function finishReorder(el, target, items, gname) {
   saveManualOrder(ord);
   hint("已保存顺序：" + gname);
 }
-export function extractCardColor(img, cardEl) {
-  if (!cardEl) return;
-  var src = img.src;
-  if (COLOR_CACHE[src]) {
-    cardEl.style.setProperty('--c1', COLOR_CACHE[src][0]);
-    cardEl.style.setProperty('--c2', COLOR_CACHE[src][1]);
-    return;
-  }
+/* 封面取色：不再在 img.onload 里同步做 canvas 像素扫描。
+   缓存命中立即套色；未命中先入队，等浏览器空闲时按小批量计算，避免滚动书架时抢主线程。
+   结果同时写入 localStorage，下次启动无需重新取色。 */
+const COLOR_STORE_KEY = 'mangalib::cardColors:v1';
+let colorStore = null, colorStoreDirty = false, colorStoreTimer = null;
+function loadColorStore() {
+  if (colorStore) return colorStore;
+  try { colorStore = JSON.parse(localStorage.getItem(COLOR_STORE_KEY) || '{}') || {}; } catch (e) { colorStore = {}; }
+  return colorStore;
+}
+function saveColorStoreSoon() {
+  colorStoreDirty = true;
+  if (colorStoreTimer) return;
+  colorStoreTimer = setTimeout(function () {
+    colorStoreTimer = null;
+    if (!colorStoreDirty || !colorStore) return;
+    colorStoreDirty = false;
+    try {
+      var keys = Object.keys(colorStore);
+      if (keys.length > 1800) {
+        var trimmed = {};
+        for (var i = keys.length - 1500; i < keys.length; i++) trimmed[keys[i]] = colorStore[keys[i]];
+        colorStore = trimmed;
+      }
+      localStorage.setItem(COLOR_STORE_KEY, JSON.stringify(colorStore));
+    } catch (e) {}
+  }, 900);
+}
+function applyCardColor(cardEl, pair) {
+  if (!cardEl || !pair) return;
+  cardEl.style.setProperty('--c1', pair[0]);
+  cardEl.style.setProperty('--c2', pair[1]);
+}
+function computeCardColor(img) {
   try {
     var canvas = document.createElement('canvas');
     var w = canvas.width = 40, h = canvas.height = 60;
     var ctx = canvas.getContext('2d', { willReadFrequently: true });
     ctx.drawImage(img, 0, 0, w, h);
     var data = ctx.getImageData(0, 0, w, h).data;
-    // ── 聚簇投票取主色: 24 个色相桶, 权重 = 色度 × 明度适中度 ──
-    // 原来取「最饱和的那一个像素」, 封面里一个孤立亮点就能夺权(实测 18% 的卡片抽到的色相跟封面主色差 >60°)
     var NB = 24;
     var bw = new Float64Array(NB), brr = new Float64Array(NB), bgg = new Float64Array(NB), bbb = new Float64Array(NB);
     var anyW = 0, tR = 0, tG = 0, tB = 0, tW = 0;
@@ -158,23 +182,61 @@ export function extractCardColor(img, cardEl) {
     if (anyW > 0) {
       var best = 0;
       for (var k2 = 1; k2 < NB; k2++) if (bw[k2] > bw[best]) best = k2;
-      var near = [best, (best + 1) % NB, (best + NB - 1) % NB];   // 冠军桶 + 左右邻桶(色相连续, 只取一个会丢边)
+      var near = [best, (best + 1) % NB, (best + NB - 1) % NB];
       var sR = 0, sG = 0, sB = 0, sW = 0;
       for (var u = 0; u < 3; u++) { var ku = near[u]; sR += brr[ku]; sG += bgg[ku]; sB += bbb[ku]; sW += bw[ku]; }
       if (sW > 0) { dR = sR / sW; dG = sG / sW; dB = sB / sW; }
     }
-    if (dR === undefined) {   // 封面真的没颜色(黑白漫/强灰) → 用全图加权平均, 偏中性, 而不是抽到噪点
+    if (dR === undefined) {
       dR = tW ? tR / tW : 139; dG = tW ? tG / tW : 92; dB = tW ? tB / tW : 246;
     }
     var base = 'rgb(' + Math.round(dR) + ',' + Math.round(dG) + ',' + Math.round(dB) + ')';
-    // OKLCH 感知增色(交给浏览器算): 色度 ×1.4, 亮度夹到舒适区, 不透明度 .45 → .62
     var c1 = 'oklch(from ' + base + ' clamp(0.55, l, 0.72) calc(c * 1.4) h / .62)';
-    // 角上那圈光晕: 更亮更艳一档
     var c2 = 'oklch(from ' + base + ' clamp(0.68, l, 0.84) calc(c * 1.55) h / .58)';
-    COLOR_CACHE[src] = [c1, c2];
-    cardEl.style.setProperty('--c1', c1);
-    cardEl.style.setProperty('--c2', c2);
-  } catch(e) {}
+    return [c1, c2];
+  } catch (e) { return null; }
+}
+const colorQueue = [];
+let colorPumpScheduled = false;
+function pumpColorQueue(deadline) {
+  colorPumpScheduled = false;
+  var limit = 4;
+  while (colorQueue.length && limit-- > 0) {
+    if (deadline && !deadline.didTimeout && typeof deadline.timeRemaining === 'function' && deadline.timeRemaining() < 3) break;
+    var job = colorQueue.shift();
+    if (!job || !job.img || !job.img.complete || !job.img.naturalWidth) continue;
+    if (!COLOR_CACHE[job.src]) {
+      var pair = computeCardColor(job.img);
+      if (pair) {
+        COLOR_CACHE[job.src] = pair;
+        var store = loadColorStore();
+        if (!store[job.src]) { store[job.src] = pair; saveColorStoreSoon(); }
+      }
+    }
+    applyCardColor(job.cardEl, COLOR_CACHE[job.src]);
+  }
+  if (colorQueue.length) scheduleColorPump();
+}
+function scheduleColorPump() {
+  if (colorPumpScheduled) return;
+  colorPumpScheduled = true;
+  var run = function (deadline) { pumpColorQueue(deadline || { didTimeout: true, timeRemaining: function () { return 8; } }); };
+  if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 1200 });
+  else setTimeout(run, 60);
+}
+export function extractCardColor(img, cardEl) {
+  if (!img || !cardEl) return;
+  var src = img.src;
+  if (!src) return;
+  var pair = COLOR_CACHE[src] || loadColorStore()[src];
+  if (pair) {
+    COLOR_CACHE[src] = pair;
+    applyCardColor(cardEl, pair);
+    return;
+  }
+  if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) return;
+  colorQueue.push({ img: img, cardEl: cardEl, src: src });
+  scheduleColorPump();
 }
 export function copyText(s) {
   if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -193,7 +255,7 @@ export function thumbOf(c, ch, pi) {
   try { var pl = pageList(c, ch); return pl[Math.min(pi, pl.length - 1)] || null; } catch (e) { return null; }
 }
 export function updateFilterBadge() {
-  var n = (S.authors ? S.authors.length : 0) + (S.ratings ? S.ratings.length : 0) + (S.plats ? S.plats.length : 0) + (S.works ? S.works.length : 0);
+  var n = (S.authors ? S.authors.length : 0) + (S.ratings ? S.ratings.length : 0) + (S.plats ? S.plats.length : 0) + (S.works ? S.works.length : 0) + (S.stars ? 1 : 0);
   var badge = document.getElementById("btn-filter-badge");
   if (badge) {
     badge.textContent = n ? (" " + n) : "";

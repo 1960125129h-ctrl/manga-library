@@ -23,6 +23,11 @@
     padding: calc(8px + var(--safe-top)) calc(10px + var(--safe-right)) 8px calc(10px + var(--safe-left));
   }
 
+  .tb-search {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
   #shelfbar h1 {
     display: block;
     font-size: 17px;
@@ -739,4 +744,16 @@
     overflow-x: hidden;
     -webkit-overflow-scrolling: touch;
   }
+}
+
+@media (max-width: 760px) {
+  #mbox.settings { display: flex !important; flex-direction: column; height: 92dvh !important; max-height: 92dvh; padding-bottom: calc(10px + var(--safe-bottom)); }
+  #mbox.settings .set-tabs { overflow-x: auto; scrollbar-width: none; }
+  #mbox.settings .set-tab { padding: 10px 12px; font-size: 14px; white-space: nowrap; }
+  #mbox.settings .set-scroll { padding-right: 2px; margin-right: 0; }
+  #mbox.settings .set-grid { grid-template-columns: 1fr; }
+  #mbox.settings .chk-grid { grid-template-columns: 1fr 1fr; }
+  #mbox.settings .set-presets { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  #mbox.settings .set-preset { padding: 8px 9px; }
+  #mbox.settings #mfoot { margin-top: 0; padding-top: 10px; }
 }

@@ -132,6 +132,63 @@ export function makeDraggable(el, items, gname, mode) {
   };
 }
 
+// 合集主页: 拖动卡片调整展示顺序(只保存顺序, 不动物理章节/阅读进度)
+export function makeCollectionDraggable(el, onReorder) {
+  el.style.touchAction = "none";
+  el.onpointerdown = function (ev) {
+    if (ev.button !== 0) return;
+    if (ev.target && ev.target.closest && ev.target.closest("button")) return;
+    var sx = ev.clientX, sy = ev.clientY, started = false, ghost = null, lastTg = null;
+    var onMove = function (e2) {
+      if (!started) {
+        if (Math.abs(e2.clientX - sx) + Math.abs(e2.clientY - sy) < 8) return;
+        started = true; dragSrc = el; el.classList.add("dragging"); el.style.opacity = ".35";
+        try {
+          ghost = el.cloneNode(true);
+          ghost.className = "card dragghost";
+          ghost.style.cssText = "position:fixed;pointer-events:none;z-index:9999;opacity:.85;width:" + el.offsetWidth + "px;transform:rotate(2deg)";
+          document.body.appendChild(ghost);
+        } catch (er) {}
+      }
+      if (ghost) { ghost.style.left = (e2.clientX - 40) + "px"; ghost.style.top = (e2.clientY - 40) + "px"; }
+      autoScroll(e2.clientY);
+      var under = document.elementFromPoint(e2.clientX, e2.clientY);
+      var tg = (under && under.closest) ? under.closest(".card") : null;
+      if (tg === el || !tg || !tg.hasAttribute("data-col-key") || tg.parentNode !== el.parentNode) tg = null;
+      if (lastTg && lastTg !== tg) lastTg.classList.remove("drop-col");
+      if (tg) tg.classList.add("drop-col");
+      lastTg = tg;
+      if (e2.cancelable) e2.preventDefault();
+    };
+    var onUp = function (e2) {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      if (!started) return;
+      var under = document.elementFromPoint(e2.clientX, e2.clientY);
+      var tg = (under && under.closest) ? under.closest(".card") : null;
+      el.classList.remove("dragging"); el.style.opacity = "";
+      if (ghost && ghost.parentNode) ghost.parentNode.removeChild(ghost);
+      if (lastTg) lastTg.classList.remove("drop-col");
+      lastTg = null;
+      dragSrc = null; dragScrollStep = 0;
+      if (dragScrollRAF) { cancelAnimationFrame(dragScrollRAF); dragScrollRAF = 0; }
+      setJustDraggedUntil(Date.now() + 300);
+      if (!tg || tg === el || !tg.hasAttribute("data-col-key") || tg.parentNode !== el.parentNode) return;
+      var parent = el.parentNode;
+      var children = Array.prototype.filter.call(parent.children, function (c) { return c.classList.contains("card") && c.hasAttribute("data-col-key"); });
+      var from = children.indexOf(el), to = children.indexOf(tg);
+      if (from < 0 || to < 0 || from === to) return;
+      if (to > from) parent.insertBefore(el, tg.nextSibling); else parent.insertBefore(el, tg);
+      var keys = [];
+      var now = Array.prototype.filter.call(parent.children, function (c) { return c.classList.contains("card") && c.hasAttribute("data-col-key"); });
+      for (var i = 0; i < now.length; i++) keys.push(now[i].getAttribute("data-col-key"));
+      if (typeof onReorder === "function") onReorder(keys);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+}
+
 // ---- 由 core 注入 ----
 let cur;
 

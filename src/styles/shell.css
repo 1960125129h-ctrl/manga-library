@@ -22,7 +22,7 @@ body{ display:flex; flex-direction:column; overflow:hidden; }
 .tb-menu{ width:38px; }
 .tb-menu svg{ width:14px; height:14px; }
 .tb-btn:hover{ background:var(--surface3); color:var(--fg); }
-.tb-btn.close:hover{ background:#c42b1c; color:#fff; }
+.tb-btn.close:hover{ background:var(--danger); color:var(--accent-contrast); }
 .tb-btn svg{ width:10px; height:10px; display:block; }
 
 /* 浏览器直开(没有 Electron)时这层没有意义, 由 JS 隐藏 */

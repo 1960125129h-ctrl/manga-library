@@ -1,13 +1,239 @@
 /* CSS 变量 / 主题 / 背景图覆盖 —— 必须在最前面(其它文件全靠这里的变量) */
 
-/* 变量 / 主题 / 背景图(bgimg) 覆盖
-   (由 app.css 按原顺序切出; 顺序不能改 —— 文件里到处是"后面的规则故意覆盖前面的") */
+/* ===== 设计令牌（Design Tokens）=====
+   1) 每套主题只在这里定义颜色与阴影，其它 CSS 一律走语义变量。
+   2) 表面层级：bg(页面底) -> surface(顶栏/侧栏) -> surface2(输入/浮层) -> surface3(悬停/次级填充) -> card-bg(书卡)。
+   3) 文字层级：fg(主文字) > fg2(次要文字) > fg3(弱提示，仍保证 >= 4.5:1)。
+   4) 背景图模式统一在 body.bgimg 下派生玻璃表面，不再由各组件单独写 color-mix + !important。 */
+
+:root{
+  /* 表面层 */
+  --bg:#0b0e13;
+  --surface:#11151c;
+  --surface2:#1a202a;
+  --surface3:#252d3a;
+  --card-bg:#171d26;
+  --thumb-bg:#070a0e;
+
+  /* 边框 */
+  --border:#222a36;
+  --border2:#354153;
+
+  /* 文字层 */
+  --fg:#edf1f7;
+  --fg2:#b3bfce;
+  --fg3:#8b98aa;
+
+  /* 强调色与状态色 */
+  --accent:#2f6fe0;
+  --accent2:#2560c8;
+  --gradient-accent:linear-gradient(135deg,var(--accent),var(--accent2));
+  --accent-contrast:#ffffff;
+  --accent-soft:rgba(47,111,224,.16);
+  --accent-ring:rgba(47,111,224,.30);
+  --link:#7db3ff;
+  --ai:#a78bfa;
+  --success:#4cc38a;
+  --success-soft:rgba(76,195,138,.16);
+  --success-border:rgba(76,195,138,.42);
+  --warning:#e6b450;
+  --warning-soft:rgba(230,180,80,.14);
+  --danger:#ef6461;
+  --danger-hover:#d9534f;
+  --danger-soft:rgba(239,100,97,.16);
+  --star:#f5c451;
+  --star-hover:#ffd76a;
+  --star-off:#8b98aa;
+  --star-glow:rgba(245,196,81,.45);
+
+  /* 封面上的浮层（与主题无关，保证压在图片上始终可读） */
+  --overlay:rgba(7,10,14,.72);
+  --overlay-border:rgba(255,255,255,.22);
+  --overlay-fg:#ffffff;
+  --overlay-fg-dim:rgba(255,255,255,.72);
+  --overlay-text-shadow:0 1px 3px rgba(0,0,0,.85);
+  --thumb-overlay:rgba(0,0,0,.55);
+
+  /* 阴影与遮罩 */
+  --scrim:rgba(4,7,12,.62);
+  --shadow-1:0 2px 8px rgba(0,0,0,.35);
+  --shadow-2:0 2px 12px rgba(0,0,0,.45);
+  --shadow-3:0 8px 26px rgba(0,0,0,.50);
+  --shadow-accent:0 2px 8px rgba(47,111,224,.30);
+  --shadow-thumb:0 0 6px rgba(255,255,255,.08);
+
+  /* 圆角 / 间距 / 字号 */
+  --rs-sm:6px;
+  --rs-md:8px;
+  --rs-lg:12px;
+  --rs-pill:999px;
+  --sp-1:4px;
+  --sp-2:6px;
+  --sp-3:8px;
+  --sp-4:12px;
+  --sp-5:16px;
+  --fs-xs:11px;
+  --fs-sm:12px;
+  --fs-md:13px;
+  --fs-lg:14px;
+
+  /* 过渡 */
+  --ease:cubic-bezier(.22,.61,.36,1);
+  --t1:120ms;
+  --t2:180ms;
+  --t3:240ms;
+}
+
+/* 灰白 */
+body[data-shelf-theme="light"]{
+  --bg:#eef1f5;
+  --surface:#f7f9fc;
+  --surface2:#ffffff;
+  --surface3:#e5ebf3;
+  --card-bg:#ffffff;
+  --thumb-bg:#e9edf2;
+  --border:#d5dce6;
+  --border2:#bac5d4;
+  --fg:#0f1724;
+  --fg2:#3c4a5c;
+  --fg3:#5a687b;
+  --accent:#2563eb;
+  --accent2:#1d4ed8;
+  --accent-contrast:#ffffff;
+  --accent-soft:rgba(37,99,235,.12);
+  --accent-ring:rgba(37,99,235,.22);
+  --link:#1d5fd1;
+  --ai:#7c3aed;
+  --success:#1c7c54;
+  --success-soft:rgba(28,124,84,.10);
+  --success-border:rgba(28,124,84,.35);
+  --warning:#9a6700;
+  --warning-soft:rgba(154,103,0,.10);
+  --danger:#c62828;
+  --danger-hover:#a91f1f;
+  --danger-soft:rgba(198,40,40,.10);
+  --star:#c5860f;
+  --star-hover:#d99618;
+  --star-off:#8a97a8;
+  --star-glow:rgba(197,134,15,.28);
+  --scrim:rgba(15,23,36,.42);
+  --shadow-1:0 1px 4px rgba(15,23,36,.10);
+  --shadow-2:0 2px 10px rgba(15,23,36,.14);
+  --shadow-3:0 8px 24px rgba(15,23,36,.18);
+  --shadow-accent:0 2px 8px rgba(37,99,235,.22);
+  --shadow-thumb:0 0 6px rgba(15,23,36,.08);
+}
+
+/* 护眼 */
+body[data-shelf-theme="eye"]{
+  --bg:#dfe8d6;
+  --surface:#e9f0e0;
+  --surface2:#f4f8ed;
+  --surface3:#d1dec5;
+  --card-bg:#edf4e4;
+  --thumb-bg:#ccd9bf;
+  --border:#c0cfb3;
+  --border2:#a8bc99;
+  --fg:#1d2a19;
+  --fg2:#3b5034;
+  --fg3:#546a4b;
+  --accent:#2f7a4f;
+  --accent2:#276a43;
+  --accent-contrast:#ffffff;
+  --accent-soft:rgba(47,122,79,.12);
+  --accent-ring:rgba(47,122,79,.24);
+  --link:#1f6a8a;
+  --ai:#6b46c1;
+  --success:#1e7a4e;
+  --success-soft:rgba(30,122,78,.10);
+  --success-border:rgba(30,122,78,.35);
+  --warning:#8a6200;
+  --warning-soft:rgba(138,98,0,.12);
+  --danger:#b3403a;
+  --danger-hover:#96322d;
+  --danger-soft:rgba(179,64,58,.10);
+  --star:#a86f12;
+  --star-hover:#c28519;
+  --star-off:#7d9184;
+  --star-glow:rgba(168,111,18,.26);
+  --scrim:rgba(22,36,26,.42);
+  --shadow-1:0 1px 4px rgba(31,46,27,.10);
+  --shadow-2:0 2px 10px rgba(31,46,27,.14);
+  --shadow-3:0 8px 24px rgba(31,46,27,.18);
+  --shadow-accent:0 2px 8px rgba(47,122,79,.22);
+  --shadow-thumb:0 0 6px rgba(31,46,27,.08);
+}
+
+/* 米纸 */
+body[data-shelf-theme="paper"]{
+  --bg:#f1e7d4;
+  --surface:#eee2cb;
+  --surface2:#faf2e3;
+  --surface3:#e2d2b6;
+  --card-bg:#f8eedc;
+  --thumb-bg:#d8c7a9;
+  --border:#d5c3a4;
+  --border2:#bca886;
+  --fg:#2f2418;
+  --fg2:#5a4935;
+  --fg3:#6f5d46;
+  --accent:#8a5a24;
+  --accent2:#74491b;
+  --accent-contrast:#ffffff;
+  --accent-soft:rgba(138,90,36,.12);
+  --accent-ring:rgba(138,90,36,.24);
+  --link:#6d4b9a;
+  --ai:#7c3aed;
+  --success:#3f6f36;
+  --success-soft:rgba(63,111,54,.12);
+  --success-border:rgba(63,111,54,.35);
+  --warning:#8a5a12;
+  --warning-soft:rgba(138,90,18,.12);
+  --danger:#a53b2f;
+  --danger-hover:#892d23;
+  --danger-soft:rgba(165,59,47,.10);
+  --star:#a87014;
+  --star-hover:#c4861c;
+  --star-off:#8c7a62;
+  --star-glow:rgba(168,112,20,.26);
+  --scrim:rgba(35,25,15,.45);
+  --shadow-1:0 1px 4px rgba(54,38,20,.10);
+  --shadow-2:0 2px 10px rgba(54,38,20,.14);
+  --shadow-3:0 8px 24px rgba(54,38,20,.18);
+  --shadow-accent:0 2px 8px rgba(138,90,36,.22);
+  --shadow-thumb:0 0 6px rgba(54,38,20,.08);
+}
+
 *{box-sizing:border-box}
-:root{--bg:#0a0a0a;--surface:#161616;--surface2:#202020;--surface3:#2e2e2e;--border:#1c1c1c;--border2:#303030;--fg:#d8dade;--fg2:#909090;--fg3:#606060;--accent:#3b7bf6;--accent2:#5a95f8;--card-bg:#1a1a1a;--thumb-bg:#060606}
-body[data-shelf-theme="light"]{--bg:#e8eaed;--surface:#f5f6f8;--surface2:#ffffff;--surface3:#e0e3e8;--border:#d1d5db;--border2:#c5c9cf;--fg:#11151a;--fg2:#3d434b;--fg3:#6b7280;--accent:#2f6df6;--accent2:#4a8af8;--card-bg:#ffffff;--thumb-bg:#eef0f3}
-body[data-shelf-theme="eye"]{--bg:#e2e8d8;--surface:#ebeedd;--surface2:#f2f5e6;--surface3:#dce2cc;--border:#c8cfb4;--border2:#bcc4a6;--fg:#2a3320;--fg2:#5e6a4e;--fg3:#7e8a6e;--accent:#5a9a5a;--accent2:#6aaa6a;--card-bg:#eef2e0;--thumb-bg:#d4dcc4}
-body[data-shelf-theme="paper"]{--bg:#f3ead8;--surface:#ece0c8;--surface2:#e0d3b7;--surface3:#d4c6a8;--border:#cfc0a4;--border2:#c4b498;--fg:#3d3428;--fg2:#7a6d58;--fg3:#9a8a70;--accent:#8b6f3e;--accent2:#9b7f4e;--card-bg:#ece0c8;--thumb-bg:#d8ccb0}
 *{transition:background-color 1.2s cubic-bezier(.4,0,.2,1),color 1.2s cubic-bezier(.4,0,.2,1),border-color 1.2s cubic-bezier(.4,0,.2,1)}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.5 "Microsoft YaHei","PingFang SC",system-ui,sans-serif;overflow:hidden}
 body.bgimg{background-size:cover;background-position:center;background-attachment:fixed}
-body.bgimg button.b{background:color-mix(in srgb, var(--surface2,var(--surface)) calc(var(--bg-op,50%) * 1.5)!important, transparent);backdrop-filter:blur(calc(var(--bg-blur,12px) * 0.8));-webkit-backdrop-filter:blur(calc(var(--bg-blur,12px) * 0.8))}
+
+/* ===== 背景图模式：统一的毛玻璃表面 =====
+   毛玻璃本体（书卡/顶栏/面板/控件）跟随 --bg-op 滑杆，不再强制拉到不透明；
+   文字可读性由“文字区域额外叠一层主题色半透明底”负责（书卡是 .cmeta，顶栏/面板按区域保底）。
+   --glass-card 跟随滑杆；--glass-card-text 只作用于书卡文字区，随滑杆同步加深。 */
+body.bgimg{
+  --glass-card:color-mix(in srgb,var(--card-bg) clamp(18%,var(--bg-op,50%),100%),transparent);
+  --glass-card-text:color-mix(in srgb,var(--card-bg) clamp(56%,calc(var(--bg-op,50%) + 30%),92%),transparent);
+  --glass-surface:color-mix(in srgb,var(--surface) clamp(56%,calc(var(--bg-op,50%) + 18%),92%),transparent);
+  --glass-control:color-mix(in srgb,var(--surface2) clamp(46%,calc(var(--bg-op,50%) + 16%),90%),transparent);
+  --glass-strong:color-mix(in srgb,var(--surface2) clamp(70%,calc(var(--bg-op,50%) + 26%),96%),transparent);
+  --glass-panel:color-mix(in srgb,var(--surface) clamp(78%,calc(var(--bg-op,50%) + 34%),98%),transparent);
+}
+body.bgimg .card{background:var(--glass-card);backdrop-filter:blur(var(--bg-blur,12px));-webkit-backdrop-filter:blur(var(--bg-blur,12px))}
+body.bgimg .card .cmeta{background:var(--glass-card-text)}
+body.bgimg #shelfbar,body.bgimg #histbar,body.bgimg #cattabs{background:var(--glass-surface);backdrop-filter:blur(var(--bg-blur,12px));-webkit-backdrop-filter:blur(var(--bg-blur,12px))}
+body.bgimg #shelfhead{display:flex;flex-direction:column;flex:0 0 auto;background:var(--glass-surface);backdrop-filter:blur(var(--bg-blur,12px));-webkit-backdrop-filter:blur(var(--bg-blur,12px))}
+body.bgimg #shelfhead>#shelfbar,body.bgimg #shelfhead>#cattabs{background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none}
+body.bgimg #shelfhead>#cattabs{margin-top:-1px}
+body.bgimg .ahead{background:var(--glass-surface)!important;backdrop-filter:blur(var(--bg-blur,12px));-webkit-backdrop-filter:blur(var(--bg-blur,12px))}
+body.bgimg .chip,body.bgimg .tab,body.bgimg button.b,body.bgimg #ratefilter,body.bgimg .tb-group{background:var(--glass-control);backdrop-filter:blur(calc(var(--bg-blur,12px) * .8));-webkit-backdrop-filter:blur(calc(var(--bg-blur,12px) * .8))}
+body.bgimg .tb-group .b,body.bgimg .tb-group #ratefilter{background:transparent!important;backdrop-filter:none;-webkit-backdrop-filter:none}
+body.bgimg .tb-group.tb-primary{background:transparent!important;border-color:transparent!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;box-shadow:none!important}
+body.bgimg .tb-group .b.primary{background:var(--gradient-accent)!important}
+body.bgimg #searchwrap{background:var(--glass-strong)!important;backdrop-filter:blur(calc(var(--bg-blur,12px) * .8));-webkit-backdrop-filter:blur(calc(var(--bg-blur,12px) * .8))}
+body.bgimg #searchwrap #btn-sitesearch{background:var(--glass-control)!important;backdrop-filter:blur(calc(var(--bg-blur,12px) * .8));-webkit-backdrop-filter:blur(calc(var(--bg-blur,12px) * .8))}
+body.bgimg .thumb{background:rgba(0,0,0,calc(clamp(45%,var(--bg-op,50%),100%) * .9))!important;backdrop-filter:blur(calc(var(--bg-blur,12px) * .6));-webkit-backdrop-filter:blur(calc(var(--bg-blur,12px) * .6))}
+body.bgimg.cover-opaque .thumb{background:var(--thumb-overlay)!important;backdrop-filter:blur(calc(var(--bg-blur,12px) * .6));-webkit-backdrop-filter:blur(calc(var(--bg-blur,12px) * .6))}
+body.bgimg .chip.sel,body.bgimg .tab.on,body.bgimg .tab.sel,body.bgimg #btn-filter.on{background:var(--gradient-accent)!important;color:var(--accent-contrast)!important}

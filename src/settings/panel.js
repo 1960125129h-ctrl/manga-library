@@ -90,35 +90,39 @@ export function applySettings() {
 
 export function openSettings() {
   showModal(function (box) {
-    var mbox = box.closest('#mbox'); if (mbox) mbox.classList.add('wide');
+    var mbox = box.closest('#mbox'); if (mbox) mbox.classList.add('wide', 'settings');
     var h = document.createElement('h3'); h.textContent = '书架设置'; box.appendChild(h);
 
-    // Tabs
+    // 页签
     var tabs = document.createElement('div');
-    tabs.style.cssText = 'display:flex;gap:4px;margin:10px 0 14px;border-bottom:2px solid var(--border)';
+    tabs.className = 'set-tabs';
     box.appendChild(tabs);
+    var setScroll = document.createElement('div');
+    setScroll.className = 'set-scroll';
+    box.appendChild(setScroll);
     var tabContents = [];
+    var tabBtns = [];
     function makeTab(name) {
       var btn = document.createElement('button');
-      btn.style.cssText = 'padding:8px 16px;border:none;background:transparent;color:var(--fg2);cursor:pointer;font-size:13px;font-family:inherit;border-bottom:2px solid transparent;margin-bottom:-2px;transition:all .2s';
+      btn.type = 'button';
+      btn.className = 'set-tab';
       btn.textContent = name;
       tabs.appendChild(btn);
       var panel = document.createElement('div');
       panel.className = 'tabpanel';
       panel.style.display = 'none';
-      box.appendChild(panel);
+      setScroll.appendChild(panel);
       btn.onclick = function() {
         tabContents.forEach(function(p){ p.style.display='none'; });
-        tabBtns.forEach(function(b){ b.style.cssText=b.style.cssText+';border-bottom-color:transparent;color:var(--fg2)'; });
+        tabBtns.forEach(function(b){ b.classList.remove('on'); });
         panel.style.display = 'block';
-        btn.style.borderBottomColor = 'var(--accent)';
-        btn.style.color = 'var(--fg)';
+        btn.classList.add('on');
+        setScroll.scrollTop = 0;
       };
       tabContents.push(panel);
       tabBtns.push(btn);
       return panel;
     }
-    var tabBtns = [];
     // 使用引导入口(随时重看首次引导)
     var guideRow = document.createElement('div');
     guideRow.style.cssText = 'margin:-4px 0 10px'
@@ -161,7 +165,7 @@ export function openSettings() {
     var repoLink = document.createElement('a');
     repoLink.href = repoUrl;
     repoLink.textContent = repoUrl;
-    repoLink.style.cssText = 'color:var(--accent, #2f6df6);text-decoration:none;word-break:break-all';
+    repoLink.style.cssText = 'color:var(--accent);text-decoration:none;word-break:break-all';
     repoLink.onclick = function (ev) {
       ev.preventDefault();
       try { window.open(repoUrl, '_blank'); } catch (e) {}
@@ -185,7 +189,6 @@ export function openSettings() {
     function buildLog() {
       if (logBuilt) return;
       logBuilt = true;
-      var TYPE_COLOR = { '修复': '#e2574c', '新增': '#2f9e6e', '改进': '#2f6df6', '其他': '#8a8f98' };
       CHANGELOG.forEach(function (rel) {
         var h = document.createElement('div');
         h.style.cssText = 'margin:10px 0 4px;font-size:12.5px;font-weight:600';
@@ -196,7 +199,7 @@ export function openSettings() {
           row.style.cssText = 'display:flex;gap:6px;font-size:12px;line-height:1.55;margin:3px 0;opacity:.92';
           var tag = document.createElement('span');
           tag.textContent = it.t;
-          tag.style.cssText = 'flex:0 0 auto;font-size:11px;padding:0 5px;border-radius:3px;color:#fff;background:' + (TYPE_COLOR[it.t] || '#8a8f98') + ';height:17px;line-height:17px';
+          tag.className = 'log-tag ' + ({ '修复': 't-fix', '新增': 't-new', '改进': 't-imp' }[it.t] || 't-other');
           var txt = document.createElement('span');
           txt.textContent = it.x;
           txt.style.cssText = 'flex:1 1 auto;word-break:break-word';
@@ -242,7 +245,7 @@ export function openSettings() {
 
     // ---- 界面与站点脚本热更新 ----
     var hotSep = document.createElement('div');
-    hotSep.style.cssText = 'border-top:1px solid var(--border);margin:14px 0 8px;padding-top:10px;font-weight:600;font-size:13px';
+    hotSep.className = 'set-sec-title';
     hotSep.textContent = '界面与站点脚本（热更新）';
     pUpdate.appendChild(hotSep);
 
@@ -262,7 +265,7 @@ export function openSettings() {
     pUpdate.appendChild(hotDetail);
 
     var hotBanner = document.createElement('div');
-    hotBanner.style.cssText = 'display:none;margin:8px 0;padding:8px 10px;border-radius:6px;background:rgba(47,109,246,.12);border:1px solid rgba(47,109,246,.35);font-size:12.5px;line-height:1.6';
+    hotBanner.className = 'hot-banner';
     pUpdate.appendChild(hotBanner);
 
     var hotBox = document.createElement('div'); pUpdate.appendChild(hotBox);
@@ -351,21 +354,41 @@ export function openSettings() {
     };
     tabBtns[0].click();
 
+    function normalizeNum(i, k, min, max, step) {
+      var v = parseFloat(i.value);
+      if (!isFinite(v)) v = parseFloat(SET[k]) || 0;
+      var st = parseFloat(step) || 1;
+      var lo = parseFloat(min), hi = parseFloat(max);
+      v = Math.min(hi, Math.max(lo, v));
+      v = Math.round(v / st) * st;
+      v = parseFloat(v.toFixed(4));
+      v = Math.min(hi, Math.max(lo, v));
+      i.value = v; SET[k] = v; applySettings();
+      return v;
+    }
     function num(parent, k, label, min, max, step, unit) {
-      var l = document.createElement('label'); l.textContent = label + (unit ? '（' + unit + '）' : ''); parent.appendChild(l);
-      var i = document.createElement('input'); i.type = 'number'; i.min = min; i.max = max; i.step = step; i.value = SET[k];
+      var wrap = document.createElement('div'); wrap.className = 'set-field';
+      var l = document.createElement('label'); l.textContent = label + (unit ? '（' + unit + '）' : ''); wrap.appendChild(l);
+      var i = document.createElement('input'); i.type = 'number'; i.min = min; i.max = max; i.step = step; i.value = (SET[k] !== '' && isFinite(+SET[k])) ? String(+Number(SET[k]).toFixed(4)) : SET[k];
       i.oninput = function () { var v = parseFloat(i.value); if (isFinite(v)) { SET[k] = v; applySettings(); } };
+      i.addEventListener('change', function () { normalizeNum(i, k, min, max, step); });
       i.addEventListener('wheel', function (ev) {
         ev.preventDefault();
         var v = parseFloat(i.value); if (!isFinite(v)) v = parseFloat(min) || 0;
         var st = parseFloat(step) || 1;
         v = v + (ev.deltaY < 0 ? st : -st);
-        if (v < parseFloat(min)) v = parseFloat(min);
-        if (v > parseFloat(max)) v = parseFloat(max);
-        i.value = v; SET[k] = v; applySettings();
+        i.value = v;
+        normalizeNum(i, k, min, max, step);
       }, { passive: false });
-      parent.appendChild(i);
+      wrap.appendChild(i);
+      parent.appendChild(wrap);
       return i;
+    }
+    function setSection(parent, title) {
+      var sec = document.createElement('section'); sec.className = 'set-sec';
+      if (title) { var t = document.createElement('div'); t.className = 'set-sec-title'; t.textContent = title; sec.appendChild(t); }
+      parent.appendChild(sec);
+      return sec;
     }
     function chk(parent, k, label) {
       var lab = document.createElement('label'); lab.className = 'chk';
@@ -376,33 +399,59 @@ export function openSettings() {
     }
 
     // === 外观 tab ===
-    num(pAppearance, 'acols', '按作者分组时每行作者数', 1, 9, 1, '默认2');
-    num(pAppearance, 'cols', '每行本数上限', 1, 40, 1, '窗口窄自动减列');
-    var afChk = chk(pAppearance, 'autoFit', '自动适配界面宽度');
-    var cardWInput = num(pAppearance, 'cardW', '缩略图宽度', 60, 400, 2, 'px');
+    var PRESETS = [
+      { name: '紧凑', desc: '小卡片 · 多列', vals: { autoFit: false, cols: 12, gap: 8, pad: 8, radius: 12, tScale: 0.062 } },
+      { name: '标准', desc: '默认比例', vals: { autoFit: true, cols: 10, gap: 12, pad: 12, radius: 16, tScale: 0.072 } },
+      { name: '宽松', desc: '大卡片 · 多留白', vals: { autoFit: false, cols: 7, gap: 18, pad: 16, radius: 18, tScale: 0.082 } }
+    ];
+    function presetActive(p) { return Object.keys(p.vals).every(function (k) { return String(SET[k]) === String(p.vals[k]); }); }
+    var presetSec = setSection(pAppearance, '快速预设');
+    var presetRow = document.createElement('div'); presetRow.className = 'set-presets';
+    PRESETS.forEach(function (p) {
+      var pb = document.createElement('button'); pb.type = 'button'; pb.className = 'set-preset' + (presetActive(p) ? ' on' : '');
+      var pn = document.createElement('b'); pn.textContent = p.name;
+      var pd = document.createElement('span'); pd.textContent = p.desc;
+      pb.appendChild(pn); pb.appendChild(pd);
+      pb.onclick = function () { Object.assign(SET, p.vals); applySettings(); closeModal(); setTimeout(openSettings, 0); };
+      presetRow.appendChild(pb);
+    });
+    presetSec.appendChild(presetRow);
+
+    var layoutSec = setSection(pAppearance, '布局');
+    var layoutGrid = document.createElement('div'); layoutGrid.className = 'set-grid'; layoutSec.appendChild(layoutGrid);
+    num(layoutGrid, 'acols', '按作者分组每行作者数', 1, 9, 1, '默认 2');
+    num(layoutGrid, 'cols', '每行本数上限', 1, 40, 1, '窄窗自动减列');
+    var afChk = chk(layoutGrid, 'autoFit', '自动适配界面宽度');
+    afChk.closest('label').classList.add('chk-cell');
+    var cardWInput = num(layoutGrid, 'cardW', '缩略图宽度', 60, 400, 2, 'px');
     function syncCardWEnabled() { if (cardWInput) cardWInput.disabled = !!SET.autoFit; }
     syncCardWEnabled();
     afChk.onchange = function () { SET.autoFit = afChk.checked; syncCardWEnabled(); applySettings(); };
     cardWInput.addEventListener('input', function () {
       if (SET.autoFit) { SET.autoFit = false; afChk.checked = false; syncCardWEnabled(); }
     });
-    num(pAppearance, 'gap', '卡片间距', 0, 40, 1, 'px');
-    num(pAppearance, 'pad', '网格内边距', 0, 40, 1, 'px');
-    num(pAppearance, 'radius', '卡片圆角', 0, 20, 1, 'px');
-    num(pAppearance, 'sbw', '滚动条宽度', 6, 24, 1, 'px');
-    num(pAppearance, 'tScale', '文字缩放', 0.04, 0.12, 0.002, '乘以缩略图宽度');
-    var lf = document.createElement('label'); lf.textContent = '封面显示方式'; pAppearance.appendChild(lf);
+    num(layoutGrid, 'gap', '卡片间距', 0, 40, 1, 'px');
+    num(layoutGrid, 'pad', '网格内边距', 0, 40, 1, 'px');
+    num(layoutGrid, 'radius', '卡片圆角', 0, 20, 1, 'px');
+    num(layoutGrid, 'sbw', '滚动条宽度', 6, 24, 1, 'px');
+    num(layoutGrid, 'tScale', '文字缩放', 0.04, 0.12, 0.002, '乘以缩略图宽度');
+
+    var lookSec = setSection(pAppearance, '封面与卡片');
+    var lookGrid = document.createElement('div'); lookGrid.className = 'set-grid'; lookSec.appendChild(lookGrid);
+    var lfWrap = document.createElement('div'); lfWrap.className = 'set-field';
+    var lf = document.createElement('label'); lf.textContent = '封面显示方式'; lfWrap.appendChild(lf);
     var sf = document.createElement('select');
     [['contain', '完整显示（不裁切）'], ['cover', '填满卡片（裁两边）']].forEach(function (o) {
       var op = document.createElement('option'); op.value = o[0]; op.textContent = o[1]; if (SET.fit === o[0]) op.selected = true; sf.appendChild(op);
     });
     sf.onchange = function () { SET.fit = sf.value; applySettings(); };
-    pAppearance.appendChild(sf);
-    var hChk = chk(pAppearance, 'cardH', '横向卡片布局');
+    lfWrap.appendChild(sf); lookGrid.appendChild(lfWrap);
+    var hChk = chk(lookGrid, 'cardH', '横向卡片布局');
+    hChk.closest('label').classList.add('chk-cell');
     hChk.onchange = function(){ SET.cardH = hChk.checked; invalidateAllCards(); applySettings(); renderShelf(); };
 
     // === 显示 tab ===
-    var homeSep = document.createElement('div'); homeSep.style.cssText = 'font-weight:600;font-size:14px;margin:0 0 8px';
+    var homeSep = document.createElement('div'); homeSep.className = 'set-sec-title first';
     homeSep.textContent = '主页';
     pDisplay.appendChild(homeSep);
 
@@ -422,7 +471,7 @@ export function openSettings() {
     } catch (e) {}
 
     var chkGrid = document.createElement('div');
-    chkGrid.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:6px 16px;margin:6px 0';
+    chkGrid.className = 'chk-grid';
     pDisplay.appendChild(chkGrid);
     function chkGridItem(k, label) {
       var lab = document.createElement('label'); lab.className = 'chk';
@@ -438,22 +487,26 @@ export function openSettings() {
     chkGridItem('note', '备注');
     chkGridItem('sticky', '顶栏吸顶');
     chkGridItem('totop', '回到顶部按钮');
-    chkGridItem('iconOnly', '窄窗口按钮只显图标');
+    chkGridItem('iconOnly', '顶栏仅显示图标');
     chkGridItem('catIcons', '分类栏显示图标');
     chkGridItem('catLabels', '分类栏显示文字');
     chkGridItem('flyAnim', '封面飞入/飞回动效（点书封面时飞进阅读器）');
 
     // 阅读页
-    var rdSep = document.createElement('div'); rdSep.style.cssText = 'border-top:1px solid var(--border);margin:14px 0 8px;padding-top:10px;font-weight:600;font-size:14px';
+    var rdSep = document.createElement('div'); rdSep.className = 'set-sec-title';
     rdSep.textContent = '阅读页';
     pDisplay.appendChild(rdSep);
     chk(pDisplay, 'barAutohide', '顶栏自动隐藏（鼠标移到顶部才显示）');
 
     // 2.0 施工项 C：预加载页数（原来写死 4 页）
+    var plField = document.createElement('div'); plField.className = 'set-field'; plField.style.cssText = 'margin:10px 0 4px';
+    var plLb = document.createElement('label'); plLb.textContent = '阅读预加载页数';
+    plField.appendChild(plLb);
     var plRow = document.createElement('div');
-    plRow.style.cssText = 'margin:8px 0;display:flex;gap:8px;align-items:center';
-    var plLb = document.createElement('span'); plLb.textContent = '预加载后 N 页';
-    var plRg = document.createElement('input'); plRg.type = 'range'; plRg.min = '1'; plRg.max = '8'; plRg.step = '1';
+    plRow.style.cssText = 'display:flex;gap:10px;align-items:center';
+    plField.appendChild(plRow);
+    pDisplay.appendChild(plField);
+    var plRg = document.createElement('input'); plRg.type = 'range'; plRg.min = '1'; plRg.max = '8'; plRg.step = '1'; plRg.style.flex = '1'; plRg.style.minWidth = '0';
     plRg.value = String((typeof S.preload === 'number') ? S.preload : 4);
     var plVal = document.createElement('span'); plVal.textContent = plRg.value + ' 页';
     plRg.oninput = function () {
@@ -462,11 +515,8 @@ export function openSettings() {
       savePrefs();
     };
     plRow.appendChild(plLb); plRow.appendChild(plRg); plRow.appendChild(plVal);
-    pDisplay.appendChild(plRow);
-
-
     // 背景图
-    var bgSep = document.createElement('div'); bgSep.style.cssText = 'border-top:1px solid var(--border);margin:12px 0;padding-top:10px;font-weight:600;font-size:14px';
+    var bgSep = document.createElement('div'); bgSep.className = 'set-sec-title';
     bgSep.textContent = '背景图';
     pDisplay.appendChild(bgSep);
     var bgRow = document.createElement('div'); bgRow.style.cssText = 'margin:6px 0;display:flex;gap:8px;align-items:center';
@@ -529,14 +579,17 @@ export function openSettings() {
       }
     } catch(e){}
     renderBgThumbs();
-    var posLblX = document.createElement('label'); posLblX.textContent = '背景图位置（左右）'; pDisplay.appendChild(posLblX);
+    var bgSliders = document.createElement('div'); bgSliders.className = 'set-grid';
+    function rangeField(labelText, el) {
+      var f = document.createElement('div'); f.className = 'set-field';
+      var l = document.createElement('label'); l.textContent = labelText; f.appendChild(l);
+      el.style.width = '100%';
+      f.appendChild(el); bgSliders.appendChild(f); return f;
+    }
     var posX = document.createElement('input'); posX.type = 'range'; posX.min = 0; posX.max = 100; posX.value = (localStorage.getItem('bgPosX') !== null) ? localStorage.getItem('bgPosX') : 50;
-    posX.style.width = '100%';
-    pDisplay.appendChild(posX);
-    var posLblY = document.createElement('label'); posLblY.textContent = '背景图位置（上下）'; pDisplay.appendChild(posLblY);
+    rangeField('背景图位置（左右）', posX);
     var posY = document.createElement('input'); posY.type = 'range'; posY.min = 0; posY.max = 100; posY.value = (localStorage.getItem('bgPosY') !== null) ? localStorage.getItem('bgPosY') : 50;
-    posY.style.width = '100%';
-    pDisplay.appendChild(posY);
+    rangeField('背景图位置（上下）', posY);
     function applyPos(){
       document.body.style.backgroundPosition = posX.value + '% ' + posY.value + '%';
       try { localStorage.setItem('bgPosX', posX.value); localStorage.setItem('bgPosY', posY.value); } catch(e){}
@@ -546,27 +599,24 @@ export function openSettings() {
     posY.oninput = applyPos;
 
     // 卡片半透度
-    var opLbl = document.createElement('label'); opLbl.textContent = '卡片半透度'; pDisplay.appendChild(opLbl);
     var opRange = document.createElement('input'); opRange.type = 'range'; opRange.min = 20; opRange.max = 100; opRange.value = localStorage.getItem('bgOpacity') || 50;
-    opRange.style.width = '100%';
+    rangeField('卡片半透度', opRange);
     function applyOp(v){
       document.documentElement.style.setProperty('--bg-op', v + '%');
       try { localStorage.setItem('bgOpacity', v); } catch(e){}
     }
     applyOp(opRange.value);
     opRange.oninput = function(){ applyOp(opRange.value); };
-    pDisplay.appendChild(opRange);
     // 模糊度
-    var blLbl = document.createElement('label'); blLbl.textContent = '毛玻璃模糊度'; pDisplay.appendChild(blLbl);
     var blRange = document.createElement('input'); blRange.type = 'range'; blRange.min = 0; blRange.max = 30; blRange.value = localStorage.getItem('bgBlur') || 12;
-    blRange.style.width = '100%';
+    rangeField('毛玻璃模糊度', blRange);
     function applyBl(v){
       document.documentElement.style.setProperty('--bg-blur', v + 'px');
       try { localStorage.setItem('bgBlur', v); } catch(e){}
     }
     applyBl(blRange.value);
     blRange.oninput = function(){ applyBl(blRange.value); };
-    pDisplay.appendChild(blRange);
+    pDisplay.appendChild(bgSliders);
     // 封面不透明
     var coverOpaque = document.createElement('label'); coverOpaque.className = 'chk';
     var coverChk = document.createElement('input'); coverChk.type = 'checkbox'; coverChk.checked = localStorage.getItem('bgCoverOpaque') === '1';
@@ -582,7 +632,7 @@ export function openSettings() {
     // === 高级 tab ===
     // 网络代理（原来只能去改 config.json 的 proxy 字段，界面上没入口）
     var pxSep = document.createElement('div');
-    pxSep.style.cssText = 'border-top:1px solid var(--border);margin:14px 0 8px;padding-top:10px;font-weight:600';
+    pxSep.className = 'set-sec-title';
     pxSep.textContent = '网络代理';
     pAdvanced.appendChild(pxSep);
 
@@ -634,7 +684,7 @@ export function openSettings() {
 
     // 下载
     var dlSep = document.createElement('div');
-    dlSep.style.cssText = 'border-top:1px solid var(--border);margin:14px 0 8px;padding-top:10px;font-weight:600';
+    dlSep.className = 'set-sec-title';
     dlSep.textContent = '下载';
     pAdvanced.appendChild(dlSep);
     var ehLbl = document.createElement('label'); ehLbl.textContent = 'E-Hentai 画质档位'; pAdvanced.appendChild(ehLbl);
@@ -655,7 +705,7 @@ export function openSettings() {
 
     // 工具（原来靠根目录的两个 .cmd）
     var toolSep = document.createElement('div');
-    toolSep.style.cssText = 'border-top:1px solid var(--border);margin:14px 0 8px;padding-top:10px;font-weight:600';
+    toolSep.className = 'set-sec-title';
     toolSep.textContent = '工具';
     pAdvanced.appendChild(toolSep);
     var toolRow = document.createElement('div');
@@ -674,7 +724,7 @@ export function openSettings() {
       if (!api) { impBtn.disabled = true; clrBtn.disabled = true; toolOut.style.display = 'block'; toolOut.textContent = '（需要桌面版）'; return; }
       function show(txt, bad) {
         toolOut.style.display = 'block';
-        toolOut.style.color = bad ? '#ff8a80' : '';
+        toolOut.style.color = bad ? 'var(--danger)' : '';
         toolOut.textContent = txt;
       }
       function tail(s, n) { return String(s || '').split(/\r?\n/).filter(Boolean).slice(-(n || 6)).join('\n'); }
@@ -703,7 +753,7 @@ export function openSettings() {
     pAdvanced.appendChild(netHint);
 
     if (DISK && DISK.webStatus) {
-    var webSep = document.createElement('div'); webSep.style.cssText = 'border-top:1px solid var(--border);margin:12px 0;padding-top:10px;font-weight:600;font-size:14px';
+    var webSep = document.createElement('div'); webSep.className = 'set-sec-title';
     webSep.textContent = '局域网访问（手机看书库）';
     pAdvanced.appendChild(webSep);
     var webPwRow = document.createElement('div'); webPwRow.style.cssText = 'margin:6px 0;display:flex;gap:8px;align-items:center';
@@ -729,7 +779,7 @@ export function openSettings() {
     var webApplyBtn = document.createElement('button'); webApplyBtn.className = 'btn ghost'; webApplyBtn.textContent = '重启应用'; webApplyBtn.style.display = 'none';
     webBtnRow.appendChild(webBtn); webBtnRow.appendChild(webApplyBtn);
     pAdvanced.appendChild(webBtnRow);
-    var webInfo = document.createElement('div'); webInfo.style.cssText = 'margin:6px 0;padding:8px;background:#1a2a1a;border-radius:6px;font-size:13px;display:none;line-height:1.6';
+    var webInfo = document.createElement('div'); webInfo.className = 'web-info';
     pAdvanced.appendChild(webInfo);
     var webCurrent = null;
 
@@ -743,7 +793,7 @@ export function openSettings() {
     }
     function showWebInfo(st) {
       webInfo.style.display = 'block';
-      webInfo.innerHTML = '已开启<br>手机浏览器打开:<br><b style="color:#4f8;font-size:16px">http://' + st.ip + ':' + st.port + '</b><br>密码: ' + (st.password || '无密码');
+      webInfo.innerHTML = '已开启<br>手机浏览器打开:<br><b class="web-url">http://' + st.ip + ':' + st.port + '</b><br>密码: ' + (st.password || '无密码');
     }
     function setRunningUI(st) {
       webCurrent = st;

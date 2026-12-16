@@ -25,7 +25,7 @@ export function syncJmBtn() {
   var n = 0;
   if (JQ && JQ.items) for (var i = 0; i < JQ.items.length; i++) if (JQ.items[i].status === "wait" || JQ.items[i].status === "run") n++;
   var busy = JM_BUSY || !!(JQ && JQ.running);
-  b.innerHTML = DL_SVG + (busy ? "下载中…" : "下载漫画") + (n ? " (" + n + ")" : "");
+  b.innerHTML = DL_SVG + '<span class="blabel">' + ((busy ? "下载中…" : "下载漫画") + (n ? " (" + n + ")" : "")) + '</span>';
   b.title = busy ? "下载中…（点开看队列）" : (n ? "下载队列里还有 " + n + " 本未完成" : "下载漫画：通用站点链接 / 禁漫天堂（两个页签）");
 }   // 书目录修改时间(桌面版提供), 用于"按时间排序"
 export function PVCLOSE() {
@@ -87,7 +87,7 @@ export function showChapterPicker(S2, r, cl, ui, ni, st, goBtn, onStart) {
 export function runInBackground() {
   closeModal();
   var bd = document.getElementById("btn-download");
-  if (bd) { bd.classList.add("running"); bd.textContent = "下载中…"; }
+  if (bd) { bd.classList.add("running"); bd.innerHTML = DL_SVG + '<span class="blabel">下载中…</span>'; }
   hint("已转到后台继续下载，点顶栏「下载中…」可以看进度");
 }
 export async function doRebuild() {

@@ -242,50 +242,55 @@ function watchLibrary() {
   } catch (e) {}
 }
 
-/* 删章节/删图/重命名后: 异步增量重建该书, 期间静默文件监听(不阻塞 IPC) */
-function rebuildBookOnce(dir) {
+/* 删章节/删图/重命名后: 异步增量重建。
+   原来的实现每本书起一个 node 子进程；短时间改多本书时会重复付脚本加载/启动成本。
+   现在把 80ms 内请求的书合并成一次 --only 调用（用 | 分隔），同一本书自动去重。 */
+const rebuildBatch = { dirs: new Set(), waiters: new Map(), running: false, timer: null };
+function rebuildBooksOnce(dirs) {
   try {
     const script = path.join(LIB, '_scripts', 'build-library.mjs');
     if (!fs.existsSync(script)) return Promise.resolve(false);
     const { spawn } = require('node:child_process');
     watchMuteUntil = Date.now() + 30000;   // 重建期间别让监听把页面刷掉
     return new Promise((res) => {
-      const a2 = [script, '--lib', LIB, '--only', dir, '--offline'];
+      const a2 = [script, '--lib', LIB, '--only', dirs.join('|'), '--offline'];
       if (wantSizes()) a2.push('--sizes');
       const p2 = spawn(process.execPath, a2, { cwd: LIB, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
-      p2.on('error', () => res(false));
-      p2.on('exit', (code) => res(code === 0));
+      let done = false;
+      const finish = (ok) => { if (done) return; done = true; res(ok); };
+      p2.on('error', () => finish(false));
+      p2.on('exit', (code) => finish(code === 0));
     });
   } catch (e) { return Promise.resolve(false); }
 }
-/* 单飞化: 同一本书的重建请求合并成一轮。
-   批量删图会连续触发几十次 deleteImage, 原来就是几十个 node 子进程一起扫同一本书;
-   现在第一个请求真跑, 其余只把 dirty 置位, 跑完补一轮, 调用方都等到最后一起返回。 */
-const rebuildState = new Map();   // dir -> { running, dirty, waiters }
+function runRebuildBatch() {
+  rebuildBatch.timer = null;
+  if (rebuildBatch.running || !rebuildBatch.dirs.size) return;
+  rebuildBatch.running = true;
+  const dirs = Array.from(rebuildBatch.dirs);
+  rebuildBatch.dirs.clear();
+  const waiters = rebuildBatch.waiters;
+  rebuildBatch.waiters = new Map();
+  rebuildBooksOnce(dirs).then((ok) => {
+    for (const list of waiters.values()) for (const w of list) w(ok);
+  }, () => {
+    for (const list of waiters.values()) for (const w of list) w(false);
+  }).finally(() => {
+    rebuildBatch.running = false;
+    if (rebuildBatch.dirs.size && !rebuildBatch.timer) {
+      rebuildBatch.timer = setTimeout(runRebuildBatch, 80);
+    }
+  });
+}
 function rebuildBook(dir) {
   const key = String(dir);
-  let st = rebuildState.get(key);
-  if (!st) { st = { running: false, dirty: false, waiters: [] }; rebuildState.set(key, st); }
   return new Promise((resolve) => {
-    st.waiters.push(resolve);
-    if (st.running) { st.dirty = true; return; }   // 已有一轮在跑: 记脏, 跑完再补
-    const step = () => {
-      st.running = true;
-      rebuildBookOnce(key).then((ok) => {
-        st.running = false;
-        if (st.dirty) { st.dirty = false; step(); return; }
-        rebuildState.delete(key);
-        const ws = st.waiters.splice(0);
-        for (const w of ws) w(ok);
-      }, () => {
-        st.running = false;
-        if (st.dirty) { st.dirty = false; step(); return; }
-        rebuildState.delete(key);
-        const ws = st.waiters.splice(0);
-        for (const w of ws) w(false);
-      });
-    };
-    step();
+    let list = rebuildBatch.waiters.get(key);
+    if (!list) { list = []; rebuildBatch.waiters.set(key, list); }
+    list.push(resolve);
+    rebuildBatch.dirs.add(key);
+    if (rebuildBatch.running) return;   // 当前批次结束后会补跑新增的书
+    if (!rebuildBatch.timer) rebuildBatch.timer = setTimeout(runRebuildBatch, 80);
   });
 }
 
@@ -417,6 +422,7 @@ function defaultWorkbench() { return { version: 1, images: {}, boards: {}, inbox
 const prefsJson = () => path.join(LIB, 'reader-prefs.json');
 
 function readJSON(f, dflt) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return dflt; } }
+async function readJSONAsync(f, dflt) { try { return JSON.parse(await fsp.readFile(f, 'utf8')); } catch (e) { return dflt; } }
 async function writeJSON(f, v) {
   await fsp.mkdir(path.dirname(f), { recursive: true });
   const tmp = f + '.tmp';
@@ -783,7 +789,7 @@ app.whenReady().then(async () => {
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-app.on('before-quit', () => { try { if (tray) { tray.destroy(); tray = null; } } catch (e) {} });
+app.on('before-quit', () => { try { flushProgSync(); } catch (e) {} try { if (tray) { tray.destroy(); tray = null; } } catch (e) {} });
 
 ipcMain.handle('lib:root', () => LIB);
 
@@ -795,12 +801,21 @@ ipcMain.handle('win:close', () => { try { win.close(); } catch (e) {} });
 ipcMain.handle('win:state', () => { try { return { maximized: win.isMaximized() }; } catch (e) { return { maximized: false }; } });
 
 // 书库数据: 渲染层启动时来取(替代原来的构建期内联 __MANIFEST__)
-ipcMain.handle('lib:manifest', () => {
+// 按 mtime+size 缓存解析结果；刷新窗口或重建后的第二次读取不再重复读盘+parse。
+let manifestCache = { key: '', text: '' };
+async function loadManifestTextCached() {
+  const st = await fsp.stat(manifestPath());
+  const key = st.mtimeMs + ':' + st.size;
+  if (manifestCache.key === key && manifestCache.text) return manifestCache.text;
+  const txt = await fsp.readFile(manifestPath(), 'utf8');
+  manifestCache = { key, text: txt };
+  return txt;
+}
+ipcMain.handle('lib:manifest', async () => {
   try {
-    const txt = fs.readFileSync(manifestPath(), 'utf8');
-    const j = JSON.parse(txt);
-    const comics = Array.isArray(j) ? j : (j && j.comics) || [];
-    return { ok: true, comics: comics };
+    // 直接传 JSON 文本：4~5MB 的数组走 IPC 结构化克隆很慢，传字符串在渲染层 parse 快得多。
+    const text = await loadManifestTextCached();
+    return { ok: true, manifestText: text };
   } catch (e) {
     return { ok: false, msg: '读 _manifest.json 失败: ' + ((e && e.message) || e) };
   }
@@ -816,12 +831,13 @@ ipcMain.handle('lib:pick', async () => {
   return LIB;
 });
 
-ipcMain.handle('state:all', async () => ({
-  libRoot: LIB,
-  progress: readJSON(progJson(), {}),
-  library: readJSON(libJson(), defaultLibrary()),
-  workbench: readJSON(wbJson(), defaultWorkbench())
-}));
+ipcMain.handle('state:all', async () => {
+  const [library, workbench] = await Promise.all([
+    readJSONAsync(libJson(), defaultLibrary()),
+    readJSONAsync(wbJson(), defaultWorkbench())
+  ]);
+  return { libRoot: LIB, progress: loadProgCache(), library, workbench };
+});
 
 // 工作台整体读写。渲染进程是唯一写入方, 所以这里不做合并; 但写前会做一次结构性校验,
 // 防止半成品(比如 images 变成数组)被落盘 —— 那个文件丢了就等于参考图全丢。
@@ -943,43 +959,106 @@ const { registerRefColorIpc } = require('./ref-colors.js');
 registerRefColorIpc({ ipcMain, libRoot: () => LIB, loadSharp, logLine });
 
 
-// 进度落盘: 排队执行。原来是 readJSON -> 改一个键 -> await writeJSON 的无锁读改写,
-// 两次 invoke 的 await 窗口重叠时, 后一个的整份快照会覆盖前一个刚写的键 -> 偶发丢进度。
-let progChain = Promise.resolve();
-ipcMain.handle('state:progress', async (e, dir, val) => {
-  const run = progChain.then(async () => {
-    const p = readJSON(progJson(), {});
-    p[dir] = val;
-    await writeJSON(progJson(), p);
+// 进度落盘: 主进程内存聚合，防抖后统一写一次；翻页时不再每页读改写整份进度文件。
+// 退出前 before-quit 会同步刷盘，保证最后几页不丢。
+let progCache = null;
+let progDirty = false;
+let progFlushTimer = null;
+let progSeq = 0;
+let progWriteChain = Promise.resolve();
+function loadProgCache() {
+  if (!progCache) progCache = readJSON(progJson(), {});
+  return progCache;
+}
+function flushProgSync() {
+  if (progFlushTimer) { clearTimeout(progFlushTimer); progFlushTimer = null; }
+  if (!progCache || !progDirty) return;
+  try {
+    const tmp = progJson() + '.tmp.' + process.pid + '.' + (++progSeq);
+    fs.mkdirSync(path.dirname(progJson()), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(progCache, null, 2), 'utf8');
+    fs.renameSync(tmp, progJson());
+    progDirty = false;
+    progSeq++;
+  } catch (err) { logLine('书库', '[进度落盘失败] ' + String((err && err.message) || err)); }
+}
+function flushProgAsync() {
+  if (progFlushTimer) { clearTimeout(progFlushTimer); progFlushTimer = null; }
+  if (!progCache || !progDirty) return;
+  progDirty = false;
+  const seq = ++progSeq;
+  const data = JSON.stringify(progCache, null, 2);
+  const tmp = progJson() + '.tmp.' + process.pid + '.' + seq;
+  const run = progWriteChain.then(async () => {
+    if (seq !== progSeq) return;   // 已经有更新的同步/异步刷盘接手
+    await fsp.mkdir(path.dirname(progJson()), { recursive: true });
+    await fsp.writeFile(tmp, data, 'utf8');
+    if (seq !== progSeq) { try { await fsp.unlink(tmp); } catch (e) {} return; }
+    await fsp.rename(tmp, progJson());
+  }).catch((err) => {
+    progDirty = true;
+    logLine('书库', '[进度落盘失败] ' + String((err && err.message) || err));
   });
-  progChain = run.catch(() => {});   // 队列不因一次写失败而卡死
-  try { await run; return true; }
-  catch (err) { logLine('书库', '[进度落盘失败] ' + dir + ' ' + String((err && err.message) || err)); return false; }
+  progWriteChain = run;
+}
+function scheduleProgFlush() {
+  progDirty = true;
+  if (progFlushTimer) return;
+  progFlushTimer = setTimeout(function () { progFlushTimer = null; flushProgAsync(); }, 600);
+}
+ipcMain.handle('state:progress', async (e, dir, val) => {
+  try {
+    const p = loadProgCache();
+    p[dir] = val;
+    scheduleProgFlush();
+    return true;
+  } catch (err) {
+    logLine('书库', '[进度落盘失败] ' + dir + ' ' + String((err && err.message) || err));
+    return false;
+  }
 });
 
+// 书库保存：串行队列 + 磁盘解析缓存。多个保存并发时不会互相覆盖；磁盘未变时不再每轮重新读+parse。
+let libDiskCache = { mtimeMs: -1, size: -1, data: null };
+let libSaveChain = Promise.resolve();
+async function readLibraryDiskCached() {
+  const st = await fsp.stat(libJson());
+  if (libDiskCache.data && libDiskCache.mtimeMs === st.mtimeMs && libDiskCache.size === st.size) return libDiskCache.data;
+  const data = JSON.parse(await fsp.readFile(libJson(), 'utf8'));
+  libDiskCache = { mtimeMs: st.mtimeMs, size: st.size, data };
+  return data;
+}
 ipcMain.handle('state:library', async (e, lib) => {
-  // 落盘前先和磁盘上的 library.json 合并: 命令行下载刚写的 作者/来源/标签/分类 不能被渲染进程的旧副本冲掉
-  try {
-    const disk = readJSON(libJson(), null);
-    if (disk && disk.comics && lib && lib.comics) {
-      for (const k of Object.keys(disk.comics)) {
-        const d = disk.comics[k] || {};
-        const m = lib.comics[k];
-        if (!m) { lib.comics[k] = d; continue; }
-        const merged = Object.assign({}, d, m);
-        if (m.tags) merged.tags = Array.from(new Set((m.tags || []).concat(d.tags || [])));
-        if (m.categories) merged.categories = Array.from(new Set((m.categories || []).concat(d.categories || [])));
-        if (!merged.author && d.author) merged.author = d.author;
-        if (!merged.source && d.source) merged.source = d.source;
-        lib.comics[k] = merged;
+  const run = libSaveChain.then(async () => {
+    // 落盘前先和磁盘上的 library.json 合并: 命令行下载刚写的 作者/来源/标签/分类 不能被渲染进程的旧副本冲掉
+    try {
+      const disk = await readLibraryDiskCached();
+      if (disk && disk.comics && lib && lib.comics) {
+        for (const k of Object.keys(disk.comics)) {
+          const d = disk.comics[k] || {};
+          const m = lib.comics[k];
+          if (!m) { lib.comics[k] = d; continue; }
+          const merged = Object.assign({}, d, m);
+          if (m.tags) merged.tags = Array.from(new Set((m.tags || []).concat(d.tags || [])));
+          if (m.categories) merged.categories = Array.from(new Set((m.categories || []).concat(d.categories || [])));
+          if (!merged.author && d.author) merged.author = d.author;
+          if (!merged.source && d.source) merged.source = d.source;
+          lib.comics[k] = merged;
+        }
+        if (Array.isArray(lib.categories) && Array.isArray(disk.categories)) {
+          lib.categories = Array.from(new Set(lib.categories.concat(disk.categories)));
+        }
       }
-      if (Array.isArray(lib.categories) && Array.isArray(disk.categories)) {
-        lib.categories = Array.from(new Set(lib.categories.concat(disk.categories)));
-      }
-    }
-  } catch (e2) {}
-  await writeJSON(libJson(), lib);
-  return true;
+    } catch (e2) {}
+    await writeJSON(libJson(), lib);
+    try {
+      const st = await fsp.stat(libJson());
+      libDiskCache = { mtimeMs: st.mtimeMs, size: st.size, data: lib };
+    } catch (e3) { libDiskCache = { mtimeMs: -1, size: -1, data: null }; }
+    return true;
+  });
+  libSaveChain = run.catch(() => {});
+  return await run;
 });
 
 /* 是否统计书籍体积（书架卡片上显示的那个大小）。
@@ -2529,6 +2608,450 @@ ipcMain.handle('lib:mergeBook', async (e, dir) => {
   });
 });
 
+/* 整合 / 追加: 把选中的多本(同属 漫画/ 目录下)并成一本书。
+   · 新文件夹名 == 选中的某一本的书名 -> 「追加」: 把那几本接到这本书的末尾, 目标书的文件夹不动
+   · 否则 -> 「新建」: 移到新文件夹 漫画/<新名>, 书架上 N 本变 1 本
+   · 章节按 目标书(若有) -> 其余选中的书(按传入顺序) 排列, 统一编号为 "01 原话名"
+   · 元数据/进度: 新建取第一本, 追加取目标书; 其余书的标签/分类合并去重
+   · 合集信息写进 library.json 条目: collection:true + colWorks(原书作品清单) + 可选 colOrder(手动顺序)
+   · pixiv 章节目录的 id 映射重写到目标根的 .fetch-meta.json, 保留作品原页链接与时间(integrated:true 不再参与排序)
+   · 任何一步失败都把已经移动/改名的文件回滚回去 */
+const INTEGRATE_IMG_RE = /\.(webp|jpg|jpeg|png|gif|bmp|avif|mp4)$/i;
+function integrateSafeName(s, max) {
+  return String(s || '').replace(/[\\/:*?"<>|]/g, '_').replace(/[\s.]+$/, '').trim().slice(0, max || 80);
+}
+function integrateStripNo(s) { return String(s || '').replace(/^\d{2,4}\s+/, ''); }
+function integrateHasImg(dir, depth) {
+  if ((depth || 0) > 8) return false;
+  let ents = [];
+  try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return false; }
+  for (const e of ents) {
+    if (e.isFile() && INTEGRATE_IMG_RE.test(e.name)) return true;
+    if (e.isDirectory() && e.name !== '.git' && e.name !== '.thumbnails' && e.name !== '__pycache__') {
+      if (integrateHasImg(path.join(dir, e.name), (depth || 0) + 1)) return true;
+    }
+  }
+  return false;
+}
+function integratePruneEmpty(dir) {
+  let ents = [];
+  try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+  for (const e of ents) {
+    if (!e.isDirectory()) continue;
+    const sub = path.join(dir, e.name);
+    integratePruneEmpty(sub);
+    try { if (!fs.readdirSync(sub).length) fs.rmdirSync(sub); } catch (e2) {}
+  }
+}
+function integratePixivIdOf(bk, ch) {
+  if (!ch) return 0;
+  const mm = String(ch.url || '').match(/pixiv\.net\/artworks\/(\d+)/);
+  if (mm) return Number(mm[1]) || 0;
+  if (bk && bk.idByFolder) {
+    const key = String(ch.path || '').split('/')[0];
+    if (key && bk.idByFolder[key]) return bk.idByFolder[key];
+  }
+  return 0;
+}
+ipcMain.handle('lib:integrateBooks', async (e, dirs, newName) => {
+  const ops = [];             // 已做的移动/改名 { from, to } —— 失败时倒序还原
+  const createdDirs = [];     // 本次新建的目录, 回滚时删掉空的
+  let target = '';
+  let madeTarget = false;
+  let libRaw0 = null, progRaw0 = null;
+  let targetFetchPath = '', fetchRaw0 = null, fetchHad0 = false;
+  try {
+    if (!Array.isArray(dirs)) return { ok: false, msg: '参数无效' };
+    const rawDirs = dirs.map(function (d) { return String(d || '').replace(/\\/g, '/'); });
+    const uniq = Array.from(new Set(rawDirs));
+    if (uniq.length < 2 || uniq.length !== rawDirs.length) return { ok: false, msg: '至少选 2 本不同的书' };
+    const root = path.resolve(LIB);
+    const manRoot = path.resolve(root, '漫画');
+    const cleanName = integrateSafeName(newName, 120);
+    if (!cleanName) return { ok: false, msg: '新书名无效' };
+    const desiredDir = '漫画/' + cleanName;
+    const desiredAbs = path.resolve(root, desiredDir);
+    if (desiredAbs === manRoot || !desiredAbs.startsWith(manRoot + path.sep)) return { ok: false, msg: '目标路径不在「漫画」目录内' };
+    const mfp = manifestPath();
+    const mf = readJSON(mfp, null);
+    if (!mf || !Array.isArray(mf.comics)) return { ok: false, msg: '读取书库清单失败，请先点「更新书库」' };
+    const oldLib = readJSON(libJson(), defaultLibrary());
+    const oldEntries = (oldLib && oldLib.comics) || {};
+    const byDir = new Map();
+    for (const c of mf.comics) byDir.set(String((c && c.dir) || '').replace(/\\/g, '/'), c);
+
+    const books = [];
+    for (const d of uniq) {
+      if (d.indexOf('漫画/') !== 0) return { ok: false, msg: '只能整合「漫画」目录里的书：' + d };
+      const abs = path.resolve(root, d);
+      if (!abs.startsWith(manRoot + path.sep)) return { ok: false, msg: '拒绝操作书库目录以外的路径：' + d };
+      if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) return { ok: false, msg: '找不到文件夹：' + d };
+      const m = byDir.get(d);
+      if (!m) return { ok: false, msg: '书库清单里没有这本，请先更新书库：' + d };
+      if (m.ext) return { ok: false, msg: '外部目录的书不支持整合：' + d };
+      const chs = Array.isArray(m.chapters) ? m.chapters : [];
+      if (!chs.length) return { ok: false, msg: '这本书没有任何章节：' + d };
+      // 原书的 .fetch-meta.json / pixiv 标记: 用来保留作品 id/原页链接/发布时间顺序
+      const fmPath = path.join(abs, '.fetch-meta.json');
+      const fm = readJSON(fmPath, null);
+      const idByFolder = {};
+      if (fm && fm.ids) {
+        for (const [id, dn] of Object.entries(fm.ids)) {
+          const n = Number(id) || 0;
+          const key = String(dn).split('/')[0];
+          if (n && (!idByFolder[key] || idByFolder[key] < n)) idByFolder[key] = n;
+        }
+      }
+      const isPixiv = (fm && fm.site === 'pixiv') || chs.some(function (ch) { return /pixiv\.net\/artworks\//.test(String((ch && ch.url) || '')); });
+      books.push({ dir: d, abs: abs, m: m, chs: chs, bookName: path.basename(abs), fetchMeta: fm, fetchMetaPath: fmPath, idByFolder: idByFolder, pixiv: isPixiv });
+    }
+
+    // 输入的书名 == 选中的某一本 -> 追加到它 (目标必须在选中的书里)
+    const appendBook = books.find(function (b) { return b.bookName.toLowerCase() === cleanName.toLowerCase(); }) || null;
+    const isAppend = !!appendBook;
+    const sources = isAppend ? books.filter(function (b) { return b !== appendBook; }) : books;
+    if (isAppend && !sources.length) return { ok: false, msg: '除目标书外还要再选至少一本要合并进来的书' };
+    target = isAppend ? appendBook.abs : desiredAbs;
+    if (!isAppend && fs.existsSync(desiredAbs)) return { ok: false, msg: '目标文件夹已存在：' + desiredDir };
+    targetFetchPath = path.join(target, '.fetch-meta.json');
+    if (isAppend) {
+      try { fetchRaw0 = fs.readFileSync(targetFetchPath, 'utf8'); fetchHad0 = true; } catch (e0) {}
+    }
+    // 原书的下载时间(普通书在合集主页默认按它倒序排)
+    const bookTimeOf = function (bk) {
+      const e1 = oldEntries[bk.dir] || {};
+      let tv = Number(e1.addedAt || (bk.m && bk.m.addedAt) || 0) || 0;
+      if (!tv) { try { tv = Math.round(fs.statSync(bk.abs).birthtimeMs || 0) || 0; } catch (e0) {} }
+      return Math.round(tv) || 0;
+    };
+
+    // ---- 组装章节清单(目标书原有章节在前, 其余书按传入顺序接在后面) ----
+    const items = [];
+    function addBookChapters(bk, existing) {
+      const multi = bk.chs.length > 1;
+      const hasRootCh = bk.chs.some(function (ch) { return !ch.path; });
+      for (const ch of bk.chs) {
+        let rawLab = multi ? String(ch.label || (ch.path ? String(ch.path).split('/').pop() : '') || bk.bookName) : bk.bookName;
+        if (existing) rawLab = integrateStripNo(rawLab) || rawLab;
+        items.push({
+          book: bk, ch: ch, existing: !!existing,
+          kind: ch.path ? (existing ? 'existing-dir' : 'dir') : (existing ? 'existing-root' : 'rootimgs'),
+          base: rawLab
+        });
+      }
+      if (!hasRootCh) {
+        let rootImgs = [];
+        try { rootImgs = fs.readdirSync(bk.abs, { withFileTypes: true }).filter(function (en) { return en.isFile() && INTEGRATE_IMG_RE.test(en.name); }); } catch (e0) {}
+        if (rootImgs.length) items.push({ book: bk, ch: null, existing: !!existing, kind: existing ? 'existing-loose' : 'loose', base: bk.bookName + ' 散图' });
+      }
+    }
+    if (isAppend) addBookChapters(appendBook, true);
+    for (const bk of sources) addBookChapters(bk, false);
+    if (!items.length) return { ok: false, msg: '选中的书里没有可整合的内容' };
+
+    // 重名的话: 用原书名做前缀区分
+    // 小数话号(第11.5话)里的点改成全角: build-library 优先按小数话号排序, 会顶掉开头的统一编号
+    const baseCnt = {};
+    for (const it of items) { const k = (integrateSafeName(it.base, 80) || '').replace(/(\d)\.(\d)/g, '$1．$2').toLowerCase(); baseCnt[k] = (baseCnt[k] || 0) + 1; }
+    for (const it of items) {
+      let lab = (integrateSafeName(it.base, 80) || it.book.bookName).replace(/(\d)\.(\d)/g, '$1．$2');
+      if ((baseCnt[lab.toLowerCase()] || 0) > 1) lab = (integrateSafeName(it.book.bookName + ' · ' + lab, 80) || lab).replace(/(\d)\.(\d)/g, '$1．$2');
+      it.label = lab;
+    }
+    // 全局统一编号: "01 xxx" —— build-library 按开头的序号排章节, 保证正好按这个顺序
+    const pad = Math.max(2, String(items.length).length);
+    const usedNames = {};
+    items.forEach(function (it, i) {
+      let nm = String(i + 1).padStart(pad, '0') + ' ' + it.label;
+      nm = integrateSafeName(nm, 100);
+      const base = nm; let n2 = 2;
+      while (usedNames[nm.toLowerCase()]) { nm = integrateSafeName(base + ' (' + (n2++) + ')', 100); }
+      usedNames[nm.toLowerCase()] = 1;
+      it.folder = nm;
+    });
+    let extraNo = items.length;
+    const usedFolders = {};
+    items.forEach(function (it) { usedFolders[it.folder.toLowerCase()] = 1; });
+    function extraFolder(label) {
+      for (let n = 1; n < 100; n++) {
+        extraNo++;
+        const nm = integrateSafeName(String(extraNo).padStart(pad, '0') + ' ' + label, 100);
+        if (!usedFolders[nm.toLowerCase()] && !fs.existsSync(path.join(target, nm))) { usedFolders[nm.toLowerCase()] = 1; return nm; }
+      }
+      const nm = 'extra-' + extraNo; usedFolders[nm.toLowerCase()] = 1; return nm;
+    }
+    function mkdir1(p) { fs.mkdirSync(p); createdDirs.push(p); }
+
+    // ---- 合集作品清单(colWorks)与 pixiv id 映射(finalIds) ----
+    const finalIds = {};   // 新章节目录名 -> pixiv 作品 id
+    items.forEach(function (it) {
+      if (!it.book || !it.book.pixiv) return;
+      const id = integratePixivIdOf(it.book, it.ch);
+      if (id) finalIds[it.folder] = id;
+    });
+    const itemsByBook = new Map();
+    items.forEach(function (it, idx) {
+      if (!itemsByBook.has(it.book)) itemsByBook.set(it.book, []);
+      itemsByBook.get(it.book).push({ it: it, idx: idx });
+    });
+    function workFromItem(it, idx) {
+      const ch = it.ch || {};
+      const id = integratePixivIdOf(it.book, ch);
+      let url = String(ch.url || '');
+      if (id && !/pixiv\.net\/artworks\//.test(url)) url = 'https://www.pixiv.net/artworks/' + id;
+      return {
+        name: String(ch.label || it.base || '').trim() || it.book.bookName,
+        start: idx, count: 1,
+        url: url,
+        thumb: ch.thumb || '',
+        time: id || 0
+      };
+    }
+    function appendBookWorks(bk) {
+      const arr = itemsByBook.get(bk) || [];
+      const added = [];
+      if (!arr.length) return added;
+      if (bk.pixiv) {
+        // pixiv 作品集: 一话(一个作品)一张卡
+        arr.forEach(function (rec) { const w = workFromItem(rec.it, rec.idx); works.push(w); added.push(w); });
+      } else {
+        // 普通书: 整本一张卡
+        const first = arr[0].it;
+        const w = {
+          name: (bk.m && bk.m.name) || bk.bookName,
+          start: arr[0].idx, count: arr.length,
+          url: '', thumb: (first.ch && first.ch.thumb) || '',
+          time: bookTimeOf(bk)
+        };
+        works.push(w); added.push(w);
+      }
+      return added;
+    }
+    const works = [];
+    const oldMainEntry = isAppend ? (oldEntries[appendBook.dir] || null) : null;
+    let priorWorks = [];
+    if (isAppend && oldMainEntry && Array.isArray(oldMainEntry.colWorks) && oldMainEntry.colWorks.length) {
+      // 目标已经是整合过的合集: 沿用旧清单(章节序未变), 只追加新并入的原书
+      oldMainEntry.colWorks.forEach(function (w) { const cw = Object.assign({}, w); works.push(cw); priorWorks.push(cw); });
+      for (const bk of sources) appendBookWorks(bk);
+    } else {
+      if (isAppend) priorWorks = appendBookWorks(appendBook);
+      for (const bk of sources) appendBookWorks(bk);
+    }
+    const priorKeys = priorWorks.map(function (w) { return String(w.start); });
+    // 手排过的合集再追加: 旧手动顺序保留, 新原书卡接在手动列表末尾
+    let nextColOrder = null;
+    if (isAppend && oldMainEntry && Array.isArray(oldMainEntry.colOrder) && oldMainEntry.colOrder.length) {
+      const validKey = {};
+      priorKeys.forEach(function (k) { validKey[k] = 1; });
+      const arr = [];
+      oldMainEntry.colOrder.forEach(function (k) {
+        k = String(k);
+        if (validKey[k] && arr.indexOf(k) < 0) arr.push(k);
+      });
+      works.forEach(function (w) {
+        const k = String(w.start);
+        if (priorKeys.indexOf(k) < 0 && arr.indexOf(k) < 0) arr.push(k);
+      });
+      nextColOrder = arr;
+    }
+
+    // ---- 记录原 JSON, 失败时一并还原 ----
+    try { libRaw0 = fs.readFileSync(libJson(), 'utf8'); } catch (e1) {}
+    try { progRaw0 = fs.readFileSync(progJson(), 'utf8'); } catch (e1) {}
+
+    // ---- 开始移动 ----
+    if (!isAppend) { fs.mkdirSync(target, { recursive: false }); madeTarget = true; }
+
+    // ① 追加时: 目标书原有章节需要改名的先挪到临时名(两阶段, 避免互相覆盖)
+    const staged = [];
+    if (isAppend) {
+      items.forEach(function (it, i) {
+        if (!it.existing || it.kind !== 'existing-dir') return;
+        const relPath = String(it.ch.path).replace(/\\/g, '/');
+        const src = path.resolve(target, relPath);
+        if (!src.startsWith(target + path.sep)) throw new Error('章节路径越界：' + relPath);
+        if (!fs.existsSync(src)) throw new Error('找不到章节文件夹：' + it.book.dir + '/' + relPath);
+        const dst = path.join(target, it.folder);
+        if (src === dst) { staged.push({ it: it, cur: src, done: true }); return; }
+        const tmp = path.join(target, '__integ_tmp_' + i);
+        if (fs.existsSync(tmp)) throw new Error('临时目录已存在：' + tmp);
+        fs.renameSync(src, tmp); ops.push({ from: src, to: tmp });
+        staged.push({ it: it, cur: tmp, done: false });
+      });
+    }
+
+    // ② 其余书的章节移进来(目录整体搬; 根目录散图逐张搬进新文件夹)
+    for (const it of items) {
+      if (it.existing) continue;
+      const bk = it.book;
+      const dst = path.join(target, it.folder);
+      if (it.kind === 'dir') {
+        const relPath = String(it.ch.path).replace(/\\/g, '/');
+        const src = path.resolve(bk.abs, relPath);
+        if (!src.startsWith(bk.abs + path.sep)) throw new Error('章节路径越界：' + relPath);
+        if (!fs.existsSync(src)) throw new Error('找不到章节文件夹：' + bk.dir + '/' + relPath);
+        fs.renameSync(src, dst);
+        ops.push({ from: src, to: dst });
+      } else {
+        const ents = fs.readdirSync(bk.abs, { withFileTypes: true }).filter(function (en) { return en.isFile() && INTEGRATE_IMG_RE.test(en.name); });
+        if (!ents.length) throw new Error('找不到散图：' + bk.dir);
+        mkdir1(dst);
+        for (const en of ents) {
+          const s = path.join(bk.abs, en.name), t = path.join(dst, en.name);
+          fs.renameSync(s, t);
+          ops.push({ from: s, to: t });
+        }
+      }
+    }
+
+    // ③ 追加时: 已挪到临时名的章节改成正式编号名; 目标书根目录散图收进新文件夹
+    if (isAppend) {
+      for (const st of staged) {
+        if (st.done) continue;
+        const dst = path.join(target, st.it.folder);
+        if (fs.existsSync(dst)) throw new Error('目标章节文件夹已存在：' + st.it.folder);
+        fs.renameSync(st.cur, dst);
+        ops.push({ from: st.cur, to: dst });
+        st.done = true;
+      }
+      const rootItems = items.filter(function (it) { return it.existing && (it.kind === 'existing-root' || it.kind === 'existing-loose'); });
+      if (rootItems.length) {
+        const ents = fs.readdirSync(target, { withFileTypes: true }).filter(function (en) { return en.isFile() && INTEGRATE_IMG_RE.test(en.name); });
+        if (!ents.length) throw new Error('找不到散图：' + appendBook.dir);
+        for (const it of rootItems) {
+          const dst = path.join(target, it.folder);
+          mkdir1(dst);
+          for (const en of ents) {
+            const s = path.join(target, en.name), t = path.join(dst, en.name);
+            fs.renameSync(s, t);
+            ops.push({ from: s, to: t });
+          }
+        }
+      }
+    }
+
+    // ---- 收尾: 要并入的书里未被章节清单覆盖的内容; 目标书目录本身不动 ----
+    const metaBase = path.join(target, '_source');
+    for (const bk of sources) {
+      integratePruneEmpty(bk.abs);
+      const rem = fs.readdirSync(bk.abs, { withFileTypes: true });
+      for (const en of rem) {
+        const s = path.join(bk.abs, en.name);
+        if (en.isDirectory() && integrateHasImg(s, 0)) {
+          // 有图但清单没收录的目录(少见): 单独编成一话, 不丢图
+          const slot = extraFolder(integrateSafeName(bk.bookName + ' 其他', 60));
+          const dst = path.join(target, slot);
+          fs.renameSync(s, dst); ops.push({ from: s, to: dst });
+        } else if (en.isFile() && INTEGRATE_IMG_RE.test(en.name)) {
+          const slot = extraFolder(integrateSafeName(bk.bookName + ' 散图', 60));
+          const dst = path.join(target, slot);
+          mkdir1(dst);
+          const t = path.join(dst, en.name);
+          fs.renameSync(s, t); ops.push({ from: s, to: t });
+        } else {
+          // 非图片的附属文件(清单/元数据等): 收进 _source/<原书名>/, 不影响章节识别
+          if (!fs.existsSync(metaBase)) { fs.mkdirSync(metaBase); createdDirs.push(metaBase); }
+          const dstDir = path.join(metaBase, integrateSafeName(bk.bookName, 60) || 'book');
+          if (!fs.existsSync(dstDir)) { fs.mkdirSync(dstDir); createdDirs.push(dstDir); }
+          let t = path.join(dstDir, en.name), n2 = 2;
+          while (fs.existsSync(t)) {
+            const ex = path.extname(en.name), base2 = path.basename(en.name, ex);
+            t = path.join(dstDir, base2 + ' (' + (n2++) + ')' + ex);
+          }
+          fs.renameSync(s, t); ops.push({ from: s, to: t });
+        }
+      }
+      const leftNow = fs.readdirSync(bk.abs);
+      if (leftNow.length) throw new Error('原目录还有未迁移的内容：' + bk.dir + '（' + leftNow[0] + '）');
+      fs.rmdirSync(bk.abs);
+    }
+
+    // ---- 元数据 / 进度 ----
+    const lib = readJSON(libJson(), defaultLibrary());
+    if (!lib.comics) lib.comics = {};
+    const mainDir = isAppend ? appendBook.dir : books[0].dir;   // 元数据/进度从哪本继承
+    const outDir = isAppend ? appendBook.dir : desiredDir;      // 最终挂在哪个书目录名下
+    const baseEnt = Object.assign({ favorite: false, categories: [], tags: [], note: '' }, lib.comics[mainDir] || {});
+    const allTags = [], allCats = [];
+    for (const bk of books) {
+      const e1 = lib.comics[bk.dir];
+      if (!e1) continue;
+      (e1.tags || []).forEach(function (t) { if (t && allTags.indexOf(t) < 0) allTags.push(t); });
+      (e1.categories || []).forEach(function (t) { if (t && allCats.indexOf(t) < 0) allCats.push(t); });
+    }
+    baseEnt.tags = Array.from(new Set((baseEnt.tags || []).concat(allTags)));
+    baseEnt.categories = Array.from(new Set((baseEnt.categories || []).concat(allCats)));
+    baseEnt.collection = true;
+    baseEnt.colWorks = works;
+    if (nextColOrder && nextColOrder.length) baseEnt.colOrder = nextColOrder;
+    else { try { delete baseEnt.colOrder; } catch (e1b) {} }
+    for (const bk of sources) delete lib.comics[bk.dir];
+    if (!isAppend) delete lib.comics[desiredDir];
+    lib.comics[outDir] = baseEnt;
+    if (!Array.isArray(lib.categories)) lib.categories = [];
+    for (const c of baseEnt.categories) if (lib.categories.indexOf(c) < 0) lib.categories.push(c);
+    await writeJSON(libJson(), lib);
+
+    const prog = readJSON(progJson(), {});
+    if (isAppend) {
+      for (const bk of sources) delete prog[bk.dir];      // 目标书的进度不动
+    } else {
+      const movedProg = prog[mainDir] || null;
+      for (const bk of sources) delete prog[bk.dir];
+      delete prog[outDir];
+      if (movedProg) prog[outDir] = movedProg;
+    }
+    await writeJSON(progJson(), prog);
+
+    // ---- 目标根 .fetch-meta.json: 保留 pixiv 作品 id(指向新的章节目录名) ----
+    const anyPixivBook = isAppend ? (appendBook.pixiv || sources.some(function (b) { return b.pixiv; })) : books.some(function (b) { return b.pixiv; });
+    let outFetchMeta = null;
+    if (Object.keys(finalIds).length || anyPixivBook) {
+      const srcMeta = (isAppend && appendBook.fetchMeta) ? appendBook.fetchMeta : {};
+      outFetchMeta = Object.assign({}, srcMeta);
+      delete outFetchMeta.ids;
+      outFetchMeta.site = outFetchMeta.site || 'pixiv';
+      if (!outFetchMeta.author && baseEnt.author) outFetchMeta.author = baseEnt.author;
+      outFetchMeta.integrated = true;
+      outFetchMeta.at = Date.now();
+      outFetchMeta.ids = {};
+      Object.keys(finalIds).forEach(function (folder) { outFetchMeta.ids[String(finalIds[folder])] = folder; });
+      if (!outFetchMeta.author) delete outFetchMeta.author;
+    } else if (isAppend && appendBook.fetchMeta) {
+      // 非 pixiv 目标原本带 .fetch-meta: 清掉旧 ids(章节已改名), 保留作者等字段
+      outFetchMeta = Object.assign({}, appendBook.fetchMeta);
+      delete outFetchMeta.ids;
+      outFetchMeta.integrated = true;
+      outFetchMeta.at = Date.now();
+    }
+    if (outFetchMeta) await writeJSON(targetFetchPath, outFetchMeta);
+
+    logLine('书库', '[整合' + (isAppend ? '·追加' : '') + '] ' + books.map(function (b) { return b.dir; }).join(' + ') + ' -> ' + outDir + '（' + items.length + ' 章 / ' + works.length + ' 个作品）');
+    return { ok: true, newDir: outDir, mainDir: outDir, chapters: items.length, works: works.length, mode: isAppend ? 'append' : 'new', appended: sources.length };
+  } catch (err) {
+    for (let i = ops.length - 1; i >= 0; i--) {
+      try {
+        const op = ops[i];
+        fs.mkdirSync(path.dirname(op.from), { recursive: true });
+        if (fs.existsSync(op.to) && !fs.existsSync(op.from)) fs.renameSync(op.to, op.from);
+      } catch (e2) {}
+    }
+    for (let i = createdDirs.length - 1; i >= 0; i--) {
+      try { if (fs.existsSync(createdDirs[i])) fs.rmdirSync(createdDirs[i]); } catch (e3) {}
+    }
+    if (madeTarget) { try { fs.rmSync(target, { recursive: true, force: true }); } catch (e3) {} }
+    try {
+      if (targetFetchPath) {
+        if (fetchHad0) { fs.writeFileSync(targetFetchPath, fetchRaw0, 'utf8'); }
+        else if (fs.existsSync(targetFetchPath)) { try { fs.unlinkSync(targetFetchPath); } catch (e6) {} }
+      }
+    } catch (e6) {}
+    try { if (libRaw0 !== null) fs.writeFileSync(libJson(), libRaw0, 'utf8'); } catch (e4) {}
+    try { if (progRaw0 !== null) fs.writeFileSync(progJson(), progRaw0, 'utf8'); } catch (e5) {}
+    return { ok: false, msg: String((err && err.message) || err) };
+  }
+});
 /* 跨站搜索: 调 _scripts/sites/search.mjs, 它是纯 HTTP, 不需要浏览器 */
 ipcMain.handle('site:search', async (e, keyword, sites) => {
   const kw = String(keyword || '').trim();

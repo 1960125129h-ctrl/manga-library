@@ -24,6 +24,7 @@ import { S, elGrid, LIBRARY } from '../app/state.js';
 import { saveShelfView, applyFRowState } from '../shelf/filter-row.js';
 import { SET } from '../settings/panel.js';
 import { SEL, SEARCH_HAY, BOOKTIMES, justDraggedUntil, CARD_CACHE, dragCat, incCardSeq, setSel, setSearchHay, setCardCache, setCardSeq, setDragCat } from '../shelf/state.js';
+import { makeCollectionDraggable } from '../shelf/drag.js';
 
 
 
@@ -107,13 +108,72 @@ export function renderShelf() {
 }
 
 /* ---------- 合集主页 ----------
-   点开一本「… 作品集」且卡片开关拨到「集」时进这里:
-   内容严格限定在这本书的 chapters, 一个作品一张卡片, 不掺别站同名作者的东西。 */
+   点开一本「… 作品集」或整合生成的合集，且卡片开关拨到「集」时进这里。
+   一张卡 = 一本原书：普通书整本一张；pixiv 作品集展开为一话一作品一张。
+   默认按时间排序(普通书看下载时间，pixiv 看作品 id)，手动拖动后以 library 条目里的 colOrder 为准。 */
+function colWorkKey(w) { return String(w.start); }
+function collectionWorks(book, ent) {
+  var chs = book.chapters || [];
+  var out = [];
+  if (ent && Array.isArray(ent.colWorks) && ent.colWorks.length) {
+    for (var i = 0; i < ent.colWorks.length; i++) {
+      var w = ent.colWorks[i] || {};
+      var st = Number(w.start) || 0;
+      if (st < 0 || st >= chs.length) continue;
+      var cnt = Math.max(1, Math.min(Number(w.count) || 1, chs.length - st));
+      var wurl = w.url || chs[st].url || "";
+      out.push({
+        name: w.name || chLabel(chs[st]),
+        start: st, count: cnt,
+        url: wurl,
+        thumb: w.thumb || chs[st].thumb || "",
+        time: Number(w.time) || 0
+      });
+    }
+    if (out.length) return out;
+  }
+  // 旧作品集(没写过 colWorks): 一章一卡，时间从 pixiv 作品 id 取
+  for (var j = 0; j < chs.length; j++) {
+    var ch = chs[j];
+    var mm = String(ch.url || "").match(/artworks\/(\d+)/);
+    out.push({
+      name: chLabel(ch), start: j, count: 1,
+      url: ch.url || "", thumb: ch.thumb || "",
+      time: mm ? (Number(mm[1]) || 0) : 0
+    });
+  }
+  return out;
+}
+function defaultWorkSort(a, b) {
+  var ta = Number(a.time) || 0, tb = Number(b.time) || 0;
+  if (ta !== tb) return tb - ta;
+  return a.start - b.start;
+}
+function orderCollectionWorks(works, ent) {
+  var list = works.slice();
+  var ord = (ent && Array.isArray(ent.colOrder)) ? ent.colOrder : null;
+  if (!ord || !ord.length) { list.sort(defaultWorkSort); return list; }
+  var pos = {};
+  ord.forEach(function (k, i) { pos[String(k)] = i; });
+  var base = list.slice().sort(defaultWorkSort);
+  var known = [], unknown = [];
+  base.forEach(function (w) {
+    if (pos[colWorkKey(w)] !== undefined) known.push(w); else unknown.push(w);
+  });
+  known.sort(function (a, b) { return pos[colWorkKey(a)] - pos[colWorkKey(b)]; });
+  return known.concat(unknown);
+}
 function renderCollection() {
   var book = manifestOf(S.collection);
   elGrid.classList.remove("grouped");
+  elGrid.classList.toggle("h", !!SET.cardH);
   elGrid.innerHTML = "";
   if (!book) { S.collection = ""; renderShelfNow(); return; }
+  var colDir = S.collection;
+  var ent = entryOf(colDir);
+  var chs = book.chapters || [];
+  var works = orderCollectionWorks(collectionWorks(book, ent), ent);
+  var manual = !!(ent && Array.isArray(ent.colOrder) && ent.colOrder.length);
   var bar = document.createElement("div");
   bar.className = "colbar";
   var back = document.createElement("button");
@@ -130,27 +190,57 @@ function renderCollection() {
   bar.appendChild(nm);
   var sb = document.createElement("span");
   sb.className = "colsub";
-  sb.textContent = (book.chapters || []).length + " 个作品 · 01 为最新";
+  sb.textContent = works.length + " 个作品 · " + (manual ? "手动排序（可拖动调整）" : "按时间排序（可拖动调整）");
   bar.appendChild(sb);
+  var resetBtn = document.createElement("button");
+  resetBtn.className = "btn ghost colreset" + (manual ? "" : " hide");
+  resetBtn.textContent = "恢复按时间排序";
+  resetBtn.onclick = function () {
+    var e2 = libEntry(colDir);
+    // 主进程保存时会和磁盘旧副本合并, 删 key 会被旧值顶回来 -> 写成空数组表示取消手动顺序
+    if (e2) e2.colOrder = [];
+    libSave();
+    renderShelf();
+    hint("已恢复按时间排序");
+  };
+  bar.appendChild(resetBtn);
   elGrid.appendChild(bar);
 
   var m = meta();
   var frag = document.createDocumentFragment();
-  var list = book.chapters || [];
-  for (var i = 0; i < list.length; i++) {
-    var ch = list[i];
-    // 伪书: 指向真书的前缀/格式, 但 chapters 只留这一话 -> 封面自然取这一话的第一张图
+  function saveOrder(keys) {
+    var e3 = libEntry(colDir);
+    if (!e3) return;
+    e3.colOrder = keys.slice();
+    libSave();
+    sb.textContent = works.length + " 个作品 · 手动排序（可拖动调整）";
+    resetBtn.classList.remove("hide");
+    hint("已保存合集顺序");
+  }
+  for (var wi = 0; wi < works.length; wi++) {
+    var w = works[wi];
+    var start = w.start;
+    var cnt = Math.max(1, Math.min(w.count || 1, chs.length - start));
+    var part = chs.slice(start, start + cnt);
+    if (!part.length) continue;
+    var key = colWorkKey(w);
+    // 伪书: 普通书整本一张卡(count>1)，pixiv 作品一话一张卡(count=1)
     var fake = Object.assign({}, book, {
-      dir: book.dir + "#" + i,
-      name: chLabel(ch),
-      chapters: [ch],
-      cover: ch.thumb || "",   // 构建时生成的章节缩略图(不存在才回落到该作品第一张原图)
-      pages: nOf(ch),
+      dir: book.dir + "#" + key,
+      name: w.name || (cnt > 1 ? (book.name || "") : chLabel(part[0])),
+      chapters: part,
+      cover: w.thumb || part[0].thumb || "",
+      pages: 0,
       __book: book,
-      __ci: i,
-      __url: ch.url || "",
+      __ci: start,
+      __url: w.url || part[0].url || "",
+      __colKey: key
     });
-    frag.appendChild(card(fake, m));
+    var cel = card(fake, m);
+    cel.setAttribute("data-col-key", key);
+    if (works.length > 1) makeCollectionDraggable(cel, saveOrder);
+    else cel.onpointerdown = null;
+    frag.appendChild(cel);
   }
   elGrid.appendChild(frag);
 }
@@ -158,6 +248,7 @@ function renderCollection() {
 export function renderShelfNow() {
   setCardSeq(0);
   try { document.body.classList.remove("shelf-autohide"); } catch (e) {}
+  renderRateFilter();
   renderAuthorSel();
   if (S.collection) { renderCollection(); return; }
   if (S.filter === "bookmark") { renderBookmarks(); return; }
@@ -447,16 +538,32 @@ export function card(c, m) {
     var nn = document.createElement("div"); nn.className = "none"; nn.textContent = "无封面"; tp.appendChild(nn);
   }
   var ent = entryOf(c.dir);
-  var isCollection = /作品集$/.test(String(c.dir || ''));
-  if (LIBRARY) {
+  var isFake = !!c.__book;   // 合集主页里的临时卡片: 不显示收藏/评分/合集开关
+  var isCollection = !isFake && !!((ent && ent.collection) || /作品集$/.test(String(c.dir || '')));
+  if (LIBRARY && !isFake) {
     var st = document.createElement("button");
     st.className = "star" + (ent && ent.favorite ? " on" : "");
     st.textContent = (ent && ent.favorite) ? "★" : "☆";
     st.title = "收藏 / 取消收藏";
     st.onclick = function (ev) { ev.stopPropagation(); toggleFav(c.dir); };
     tp.appendChild(st);
+    // 1~5 星评分(只显示星): 点第 N 颗设为 N 星，再点当前最高星清空
+    var rate = document.createElement("div");
+    rate.className = "rate";
+    rate.title = "评分：点第 N 颗设为 N 星，再点当前最高星清空";
+    paintRate(rate, Number(ent && ent.stars) || 0);
+    for (var si = 1; si <= 5; si++) {
+      (function (n) {
+        var rb = document.createElement("button");
+        rb.type = "button"; rb.className = "rs"; rb.textContent = "★"; rb.setAttribute("data-n", String(n));
+        rb.onclick = function (ev) { ev.stopPropagation(); setBookStars(c.dir, n, rate); };
+        rate.appendChild(rb);
+      })(si);
+    }
+    paintRate(rate, Number(ent && ent.stars) || 0);
+    tp.appendChild(rate);
   }
-  /* 作品集：点卡片是「直接读」还是「进这个作者的合集」由这个按钮决定。
+  /* 作品集 / 整合合集：点卡片是「直接读」还是「进合集主页」由这个按钮决定。
      状态存在 library.json 的 entry.viewMode 里(reader | shelf)，每本集各自记住。 */
   if (LIBRARY && isCollection) {
     var vm = (ent && ent.viewMode) || 'reader';
@@ -643,6 +750,44 @@ export function card(c, m) {
   return el;
 }
 
+function paintRate(box, n) {
+  if (!box) return;
+  var bs = box.querySelectorAll(".rs");
+  for (var i = 0; i < bs.length; i++) bs[i].classList.toggle("on", (i + 1) <= n);
+}
+function setBookStars(dir, n, box) {
+  var e2 = libEntry(dir);
+  if (!e2) return;
+  var cur = Number(e2.stars) || 0;
+  var val = (cur === n) ? 0 : n;
+  // 统一存成数字(0 = 未评分): 主进程保存时和磁盘旧值合并, 删字段会被旧评分复活
+  e2.stars = val;
+  libSave();
+  paintRate(box, val);
+  if (S.stars) renderShelf();   // 正在按星级筛选时立刻重新过滤
+}
+export function renderRateFilter() {
+  var box = document.getElementById("ratefilter");
+  if (!box) return;
+  var cur = Number(S.stars) || 0;
+  var btns = box.querySelectorAll(".rf");
+  for (var i = 0; i < btns.length; i++) {
+    (function (btn, v) {
+      btn.classList.toggle("on", v <= cur);
+      btn.title = (cur === v) ? "点击取消评分筛选" : ("只看 " + v + " 星及以上");
+      btn.onclick = function (ev) {
+        if (ev) ev.stopPropagation();
+        var now = Number(S.stars) || 0;
+        S.stars = (now === v) ? 0 : v;
+        renderShelf();
+        saveShelfView(true);
+        updateFilterBadge();
+        hint(S.stars ? ("只看 " + S.stars + " 星及以上") : "已取消评分筛选");
+      };
+    })(btns[i], i + 1);
+  }
+}
+
 export function invalidateCard(dir) { if (dir && CARD_CACHE[dir]) { CARD_CACHE[dir].remove(); delete CARD_CACHE[dir]; } setSearchHay(null); }
 
 export function invalidateAllCards() { for (var k in CARD_CACHE) { if (CARD_CACHE[k].parentNode) CARD_CACHE[k].remove(); } setCardCache({}); setSearchHay(null); }
@@ -688,6 +833,8 @@ export function inFilter(dir) {
   }
   if (!LIBRARY) return true;
   var e = entryOf(dir);
+  // 评分筛选: 只看 N 星及以上(未评分视为 0 星)
+  if (S.stars && (Number(e && e.stars) || 0) < Number(S.stars)) return false;
   // 分类多选: 勾了几个分类就显示"落在其中任意一个"的书(并集)
   if (S.filters && S.filters.length) {
     var cs = (e && e.categories) || [];

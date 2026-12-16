@@ -20,7 +20,7 @@ import { initLibraryStore, setCACHE, libEntry, manifestOf, entryOf, noteOf, revO
          totalPages, innerAuthor, authorKey, platformOf, isBigPlat, unitP, unitQ, dupKey, cn2num, sortKey,
          bookCmp, bookSortKey, coverPage, countIn, groupLabelFor, authorOf, buildSearchHay, flushProg,
          seriesVolOf } from '../library/store.js';
-import { initShelfSelect, selHas, selClear, selToggle, selRange, selNewAlbum, selRemoveFromAlbum, selDelete, selCategory, addToAlbum, removeFromAlbum, inAlbum, albumCount, visibleDirs, deleteMany } from '../shelf/select.js';
+import { initShelfSelect, selHas, selClear, selToggle, selRange, selNewAlbum, selRemoveFromAlbum, selDelete, selCategory, selIntegrate, addToAlbum, removeFromAlbum, inAlbum, albumCount, visibleDirs, deleteMany } from '../shelf/select.js';
 import { initShelfUtil, clampTags, gridCellW, keepScroll, jumpToCard, scrollers, finishReorder, updateFilterBadge, copyText, thumbOf, extractCardColor } from '../shelf/util.js';
 import { initShelfActions, editNote, autoTags, toggleFav, setRating, renameBookDir, mergeBook, confirmDelete, findDupGroups, loadBookTimes, dupDialog, manageCat } from '../shelf/book-actions.js';
 import { initShelfHistory, openHistory, renderHistory, renderBookmarks, closeHistory } from '../shelf/history.js';
@@ -281,6 +281,7 @@ loadPrefs().then(function () {
     var b4 = document.getElementById("selclear"); if (b4) b4.onclick = selClear;
     var b5 = document.getElementById("selalbum"); if (b5) b5.onclick = selNewAlbum;
     var b6 = document.getElementById("selremovealbum"); if (b6) b6.onclick = selRemoveFromAlbum;
+    var b7 = document.getElementById("selmerge"); if (b7) b7.onclick = selIntegrate;
   })();
 
   /* ================= 漫画网站总览 ================= */
@@ -485,7 +486,7 @@ initShelfSelect({ DISK: DISK, COMICS: COMICS });
   (function () {
     var bt = document.getElementById("btn-theme");
     if (!bt) return;
-    var colors = { dark:"#0a0a0a", light:"#e8eaed", eye:"#e2e8d8", paper:"#f3ead8" };
+    var colors = { dark:"#0b0e13", light:"#eef1f5", eye:"#dfe8d6", paper:"#f1e7d4" };
     var themes = ["dark", "light", "eye", "paper"];
     function cur() {
       try { return localStorage.getItem("shelfTheme") || "dark"; } catch (e) { return "dark"; }
